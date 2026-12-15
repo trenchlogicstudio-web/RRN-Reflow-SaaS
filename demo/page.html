@@ -1,0 +1,182 @@
+<!doctype html>
+<!-- Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT -->
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#153c36">
+<title>RRN · When the time a client wants is taken</title>
+<style>
+:root{--ink:#183934;--muted:#51645e;--paper:#f3f2eb;--line:#cdd4ca;--deep:#123f37;--lime:#e1f484;--berry:#823e5d;--serif:Georgia,"Liberation Serif",serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Liberation Sans",Arial,sans-serif;overflow-wrap:anywhere}
+button,select,input{font:inherit;color:inherit}
+button,select,summary{cursor:pointer}
+button{background:#fff;border:1px solid var(--line);min-height:44px;border-radius:10px;font-weight:600;padding:.6rem 1rem}
+button:hover{border-color:var(--deep)}
+:focus-visible{outline:3px solid #a23f65;outline-offset:3px}
+.wrap{max-width:1024px;padding-left:clamp(15px,4vw,42px);padding-right:clamp(15px,4vw,42px);margin:auto}
+header{color:#fff;background:var(--deep)}
+nav,.flex,.brand,.tabs,.numbers{display:flex;align-items:center;gap:.65rem}
+nav,.flex,.numbers{justify-content:space-between}
+nav{padding-top:.95rem;padding-bottom:.95rem}
+.logo{margin-right:.5rem}.brand{gap:0;font-size:1.23rem;font-weight:800;letter-spacing:-.04em}
+.logo{display:grid;gap:3px;width:1.75rem}
+.logo i{height:5px;background:var(--lime);border-radius:4px}
+.logo i:first-child{width:60%}.logo i:nth-child(2){width:80%}
+.top-label,.label,.chip,.stamp{font-weight:650;letter-spacing:.11em;text-transform:uppercase;font-size:.72rem}
+.top-label{text-align:right;font-size:.66rem;color:var(--lime)}
+.tabs{position:relative;margin:1.3rem 0 2rem;gap:0;border-bottom:1px solid var(--line)}
+.tabs button{border:none;border-radius:0;background:none;color:var(--muted);font-size:.94rem;margin-bottom:-1px;padding:.65rem 1.4rem}
+.tabs [aria-pressed=true]{box-shadow:inset 0 -3px var(--deep);color:var(--deep)}
+.dot:after{content:'';display:inline-block;width:7px;height:7px;background:var(--berry);border-radius:50%;margin-left:.32rem}
+.split{display:grid;grid-template-columns:minmax(0, .9fr) minmax(0, 1.1fr);gap:clamp(1.2rem,5vw,4rem);align-items:start}
+h1,h2,h3,p{margin:0}
+h1,h2,h3,.figure{font-family:var(--serif);letter-spacing:-.034em;font-weight:normal;line-height:1.06}
+h1{font-size:clamp(2.15rem,4.8vw,3.65rem);margin:.45rem 0 .8rem}
+h1[tabindex="-1"]:focus{outline:none}h1 em{color:var(--berry)}
+h2{font-size:1.65rem}h3{font-size:1.4rem}
+.label,.stamp{color:var(--muted)}
+.muted{color:var(--muted)}.small{font-size:.89rem}
+.service{margin:1.5rem 0;padding:1.1rem 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.service p{margin-top:.2rem}
+.chip,.pill{display:inline-block;padding:.21rem .68rem;background:#e7f2e4;color:var(--deep);border-radius:99px}
+.chip.nexus{background:#f5e3ed;color:#772f53}.chip.relay{background:#f5e9ce;color:#684919}
+.pill{font-size:.88rem;background:var(--lime);font-weight:650}
+label{display:block;font-size:.9rem;font-weight:650}
+select,input[type=number]{min-width:0;margin:.4rem 0;width:100%;min-height:46px;background:white;border:1px solid #8da29b;border-radius:10px;padding:.55rem .6rem}
+.stack{display:grid;gap:.9rem}
+.eligibility{margin-top:.6rem;border-left:3px solid var(--deep);padding:.45rem .75rem;background:#eaf2ec;color:#20493b;font-size:.9rem}
+.eligibility.closed{border-color:#9d5949;background:#ffefe7;color:#6a3025}
+select{min-width:0;max-width:100%;text-overflow:ellipsis}
+.warning{color:#8b3426;font-weight:650}.box p{overflow-wrap:anywhere}
+.offer,.box,.note{border:1px solid var(--line);background:#fff;border-radius:18px;padding:clamp(1rem,2.8vw,1.6rem)}
+.offer h2,.box h2,.note h2{margin:.75rem 0 .25rem}
+.stamp{letter-spacing:.035em}
+.bar{display:block;width:100%;height:8px;margin:.85rem 0 .34rem;border:0;border-radius:99px;overflow:hidden;appearance:none;background:var(--berry);color:var(--deep)}
+.bar::-webkit-progress-bar{background:var(--berry)}
+.bar::-webkit-progress-value{background:var(--deep)}
+.bar::-moz-progress-bar{background:var(--deep)}
+.price{font-weight:700;font-size:1.4rem;letter-spacing:-.035em}
+.bonus{color:var(--berry);font-weight:600}
+.wide{width:100%}
+.primary{color:white;background:var(--deep);border-color:var(--deep)}
+.offer .actions{margin-top:1rem}
+.actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1.1rem}
+.actions button{flex:1 1 auto}
+.note{color:white;background:var(--deep);border:none}
+.note .label,.note .figure{color:var(--lime)}
+.note .pill{color:var(--ink)}
+.note .muted{color:#ceded6}
+.figure{font-size:clamp(2.65rem,6vw,4rem);margin:.55rem 0 .8rem}
+.numbers{padding:.55rem 0;border-bottom:1px solid #ffffff33;align-items:baseline}
+.numbers b{text-align:right;font-variant-numeric:tabular-nums}
+#demo select:disabled{opacity:.66;cursor:default}
+.controls{display:grid;gap:.5rem;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);margin-top:.72rem}
+.controls label,.fields label{min-width:0}
+.grid-title .stamp{font-variant-numeric:tabular-nums}
+#explain{margin:.1rem 0 .9rem}
+#servicePrice{font-variant-numeric:tabular-nums}
+.compact{letter-spacing:.02em;font-size:.8rem;font-weight:650}
+#demo button[disabled]{opacity:.56;cursor:default}
+.history{list-style:none;margin:1rem 0;padding:0}
+.history li{padding:.5rem 0;border-bottom:1px solid var(--line)}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:.65rem;margin-top:1rem}
+.fields label{display:flex;flex-direction:column;justify-content:space-between;font-size:.85rem}
+input[type=range]{display:block;accent-color:var(--deep);width:100%;margin:0;min-height:40px}
+details{margin-top:1rem;font-size:.9rem}
+summary{font-weight:650}details p,.pad{margin-top:.7rem}
+.grid-title{margin:.1rem 0 .9rem}
+.grid-title .stamp{color:var(--berry)}
+.offer .flex,.service .flex{flex-wrap:wrap}
+footer{padding:1.3rem 0;margin:2.2rem 0 1rem;border-top:1px solid var(--line);color:var(--muted);font-size:.81rem}
+footer button{font-size:.86rem;margin-top:.5rem}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:720px){
+ .split{grid-template-columns:minmax(0,1fr)}.tabs{margin:.4rem 0 1.35rem}
+ .tabs button{flex:auto;padding:.55rem .18rem;font-size:.88rem}
+ nav{padding-top:.7rem;padding-bottom:.7rem}.service{margin:1rem 0;padding:.8rem 0}
+ #ct{font-size:clamp(1.82rem,8.7vw,2.4rem);margin:.25rem 0 .4rem} #ct br{display:none} .intro details{margin-top:.45rem} .service{margin:.8rem 0;padding:.55rem 0}.offer .muted{font-size:.89rem}.intro .muted{font-size:.94rem}
+}
+@media(max-width:350px){.fields{grid-template-columns:1fr}.tabs button{font-size:.82rem}.grid-title{flex-wrap:wrap}.top-label{letter-spacing:.045em;font-size:.6rem}.controls{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:no-preference){button{transition:background-color .15s,box-shadow .15s}}
+</style></head>
+<body>
+<header><nav class="wrap" aria-label="Identity">
+  <span class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>RRN</span>
+  <span class="top-label">Trench Logic Studio &nbsp;/&nbsp; Demo</span>
+</nav></header>
+<main class="wrap" id="demo">
+  <div class="tabs" role="group" aria-label="Choose a view">
+    <button data-tab="client">Client</button><button data-tab="desk">Front desk</button><button data-tab="value">Economics</button>
+  </div>
+  <noscript>Open this file in a browser with JavaScript enabled to run the offline demo.</noscript>
+  <p id="announce" class="sr" role="status"></p>
+  <section id="client" aria-labelledby="ct">
+    <div class="split">
+      <div class="intro">
+        <span class="label">Studio Lumen &nbsp;/&nbsp; Central</span>
+        <h1 id="ct">Saturday is full. <br><em>Try Tuesday.</em></h1>
+        <p class="muted">A client wanted Saturday at 11:00. See what happens when the front desk checks the main calendar.</p>
+        <label class="pad" for="access">How did this client arrive?</label>
+        <select id="access">
+          <option value="invite">Time taken · private invitation</option>
+          <option value="free">Time available · normal booking</option>
+          <option value="public">Public link · no prior request</option>
+          <option value="repeat">Same contact · 28 days later</option>
+          <option value="expired">Invitation older than 24 hours</option>
+        </select>
+        <div class="eligibility" id="policy" role="status"></div>
+        <div class="controls">
+          <label>Service<select id="service"><option value="1">Cut &amp; finish</option><option value="2">Colour refresh</option></select></label>
+          <label>Finish by<select id="until"><option value="1440">Any time</option><option value="720">12:00</option><option value="840">14:00</option><option value="900">15:00</option><option value="960">16:00</option></select></label>
+        </div>
+        <p id="servicePrice" class="small muted"></p>
+        <label class="pad" for="scenario">Who has space?</label>
+        <select id="scenario">
+          <option value="0">Check all locations</option>
+          <option value="1">Central is full</option>
+          <option value="2">Only partners have space</option>
+          <option value="3">All locations are full</option>
+          <option value="reopened" hidden disabled>Central has reopened</option>
+        </select>
+        <details><summary>How is the order decided?</summary>
+          <p>Reflow starts here. Relay offers a sister location. Nexus sorts approved partners by recorded outcomes. Earlier times break ties. The client chooses where to send the request.</p>
+          <p>Nexus starts with two assumed completions and two assumed misses. A miss is a decline, expiry or salon cancellation. No-shows and client cancellations do not count. All histories here are fictional.</p>
+        </details>
+      </div>
+      <div><div class="flex grid-title"><span class="label" id="qty"></span><span class="stamp">Tuesday · 9 March 2027</span></div><p id="explain" class="small muted"></p><div class="stack" id="offers"></div></div>
+    </div>
+  </section>
+  <section hidden id="desk" aria-labelledby="dt"></section>
+  <section hidden id="value" aria-labelledby="vt">
+    <div class="split">
+      <div class="intro"><span class="label" id="modelService">Scenario calculator</span>
+        <h1 id="vt">Does extra time <em>pay off?</em></h1>
+        <p class="muted">Some clients would have booked anyway. Estimate the share of completed visits that the salon would otherwise have lost.</p>
+        <div class="service">
+          <label class="flex" for="share">Additional visits <output id="percent">50%</output></label>
+          <input type="range" id="share" min="0" max="100" value="50" step="1">
+        </div>
+        <p class="muted small pad">Use 0% for local work or a sister location. For partner visits enter the agreed rate, for example 5%. This model is for the receiving salon.</p>
+        <div class="fields">
+          <label>Completed visits<input id="visits" type="number" value="30" min="1" max="10000" required></label>
+          <label>Base cost per visit (€)<input id="base" type="number" value="14" min="0" max="1000" step=".01" required></label>
+          <label>Extra cost per visit (€)<input id="extra" type="number" value="5" min="0" max="1000" step=".01" required></label>
+          <label>Displaced margin for period (€)<input id="lost" type="number" value="0" min="0" max="1000000" step=".01" required></label>
+          <label>Partner fee per visit (%)<input id="fee" type="number" value="0" min="0" max="25" step="1" required></label>
+          <label>Fixed cost for period (€)<input id="fixed" type="number" value="60" min="0" max="100000" step=".01" required></label>
+        </div>
+      </div>
+      <div>
+        <div class="note" aria-live="polite" id="calc"></div>
+        <details open><summary>What this estimate includes</summary>
+          <p>Only additional visits contribute the listed price less the usual cost. Every upgraded visit incurs extra labour and supplies. Deduct fixed costs and margin lost on other appointments once.</p>
+          <p>Count a visit moved between branches only once. Check whether the group would have kept it anyway. An independent partner’s sale belongs to that partner.</p>
+          <p>Fictional inputs, independent of the visit log. Switching services resets costs. Use one period. This assumes full collection and excludes taxes and longer-term effects.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+  <footer>RRN · Reflow / Relay / Nexus · 0.6.0<br>Offline simulation. All salons, visits and outcomes are fictional. No messages or payments are sent. Reloading clears this session.<br><button id="reset">Reset demo</button></footer>
+</main>
+<script>/* DEMO_SCRIPT */</script>
+</body></html>

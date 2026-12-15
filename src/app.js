@@ -12,28 +12,35 @@ import { translator, negotiate, isLocale } from './i18n/index.js';
 import { mailConfig } from './mail.js';
 import { billingConfig } from './billing.js';
 import { withLang } from './views/layout.js';
+import { registerRecovery } from './routes/recovery.js';
 import { registerPublic } from './routes/public.js';
 import { registerAuth } from './routes/auth.js';
 import { registerApp } from './routes/app.js';
 import { registerAdmin } from './routes/admin.js';
+import { registerNetwork } from './routes/network.js';
 import { registerTeam } from './routes/team.js';
 import { registerOperations } from './routes/operations.js';
+import { registerNetworkDemo } from './routes/network-demo.js';
 import { registerExtras } from './routes/extras.js';
 import { errorView } from './views/public.js';
 import { dailyMaintenance } from './maintenance.js';
+import { useAuditSecret } from './events.js';
 
 const router = new Router();
 registerPublic(router);
+registerRecovery(router);
+registerNetworkDemo(router);
 registerAuth(router);
 registerApp(router);
 registerAdmin(router);
 registerExtras(router);
 registerOperations(router);
 registerTeam(router);
+registerNetwork(router);
 
-const STATIC_PATHS = new Set(['/static/app.css', '/static/app.js', '/favicon.svg', '/robots.txt', '/sitemap.xml', '/og.png', '/apple-touch-icon.png']);
+const STATIC_PATHS = new Set(['/demo/network', '/demo/network.css', '/demo/network.js', '/dist/RRN_Demo_EN.html', '/static/app.css', '/static/app.js', '/favicon.svg', '/robots.txt', '/sitemap.xml', '/og.png', '/apple-touch-icon.png']);
 // Server-to-server calls carry no browser Origin; they authenticate by signature instead.
-const NO_ORIGIN_CHECK = new Set(['/billing/webhook']);
+const NO_ORIGIN_CHECK = new Set(['/billing/webhook', '/api/unavailable']);
 
 /**
  * createApp({ db, env, clock, fetchImpl })
@@ -44,6 +51,7 @@ const NO_ORIGIN_CHECK = new Set(['/billing/webhook']);
  */
 export function createApp({ db, env = {}, clock = () => new Date(), fetchImpl = globalThis.fetch }) {
   const config = loadConfig(env);
+  useAuditSecret(db, config.authPepper);
   const mail = mailConfig(env);
   const billing = billingConfig(env);
   const deployment = readiness(env);
@@ -131,7 +139,7 @@ export function createApp({ db, env = {}, clock = () => new Date(), fetchImpl = 
       if (err instanceof HttpError) {
         return htmlResponse(errorView(c, err.status, err.message), { status: err.status });
       }
-      const safePath = url.pathname.replace(/\/(r|reset|verify|join|cal)\/[^/]+/g, '/$1/[private]');
+      const safePath = url.pathname.replace(/\/(r|reset|verify|join|cal|claim|connect)\/[^/]+/g, '/$1/[private]');
       console.error('Unhandled error', method, safePath, err?.name || 'Error');
       try {
         await db

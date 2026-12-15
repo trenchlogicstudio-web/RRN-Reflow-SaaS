@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeApp, Browser, offerKeys, requestIds, setupSalon, clientRequests } from './helpers.js';
+import { makeInvitedApp as makeApp, Browser, offerKeys, requestIds, setupSalon, clientRequests } from './helpers.js';
 
 const count = async (t) => (await t.db.prepare("SELECT COUNT(*) AS n FROM requests WHERE kind = 'offer'").first()).n;
 const send = (client, s, offer, name = 'Nora Hale') =>

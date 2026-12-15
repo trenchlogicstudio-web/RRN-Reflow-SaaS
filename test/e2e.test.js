@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeApp, Browser, offerKeys, requestIds, setupSalon, clientRequests, PASSWORD } from './helpers.js';
+import { makeInvitedApp as makeApp, Browser, offerKeys, requestIds, setupSalon, clientRequests, PASSWORD } from './helpers.js';
 
 const DAY = 86400000;
 
@@ -32,7 +32,7 @@ test('happy path: sign up, set up, client requests, owner confirms, numbers add 
 
   assert.equal((await owner.post('/app/upgrades', { name: 'Deep conditioning', minutes: '15', service: 'all' })).status, 303);
   services = await owner.get('/app/services');
-  assert.match(services.text, /Offered as Cut &amp; finish \+ Deep conditioning: 1 h instead of 45 min/);
+  assert.match(services.text, /Cut &amp; finish \+ Deep conditioning.*No matching window of 1 h/);
 
   assert.equal((await owner.post('/app/hours', { day: ['2', '4'], start: '13:00', end: '16:00', capacity: '1' })).status, 303);
   const hours = await owner.get('/app/hours');
@@ -80,7 +80,7 @@ test('happy path: sign up, set up, client requests, owner confirms, numbers add 
   assert.equal(stored.standard_price_cents, 4000);
   assert.equal(stored.added_min, 15);
   assert.equal(stored.total_min, 60);
-  assert.equal(stored.consent_version, 'c1');
+  assert.equal(stored.consent_version, 'c2');
 
   // The owner sees it and confirms it.
   dash = await owner.get('/app');
@@ -115,7 +115,7 @@ test('capacity: a full slot cannot be confirmed twice', async () => {
   const t = makeApp();
   const { owner, slug, serviceId } = await setupSalon(t, { capacity: 2 });
   const a = await clientRequests(t, slug, serviceId, { name: 'Ada', ip: '198.51.100.1' });
-  const b = await clientRequests(t, slug, serviceId, { name: 'Ben', ip: '198.51.100.2' });
+  const b = await clientRequests(t, slug, serviceId, { name: 'Ben', contact: 'ben@example.org', ip: '198.51.100.2' });
   assert.equal(a.key, b.key, 'two chairs: both clients are offered the same time');
 
   // The salon now has only one chair at that time.
@@ -205,7 +205,7 @@ test('expired and erased: time passes, pending requests expire, client details a
   const t = makeApp();
   const { owner, slug, serviceId } = await setupSalon(t);
   const kept = await clientRequests(t, slug, serviceId, { name: 'Ada Kept', index: 0, ip: '198.51.100.1' });
-  const lost = await clientRequests(t, slug, serviceId, { name: 'Ben Lost', index: 0, ip: '198.51.100.2' });
+  const lost = await clientRequests(t, slug, serviceId, { name: 'Ben Lost', contact: 'lost@example.org', index: 0, ip: '198.51.100.2' });
   const ids = requestIds((await owner.get('/app')).text);
   await owner.post(`/app/requests/${ids[0]}/confirm`, {});
 
@@ -314,8 +314,8 @@ test('settings: uplift never below 30%, page address changes, account deletion r
   assert.equal((await owner.get('/app')).status, 303);
 });
 
-test('plan page: Relay and Nexus collect interest', async () => {
-  const t = makeApp();
+test('plan page: Relay and Nexus collect interest when the pilot is disabled', async () => {
+  const t = makeApp({ env: { NETWORK_MODE: 'off' } });
   const { owner } = await setupSalon(t);
   let plan = await owner.get('/app/plan');
   assert.match(plan.text, /Tell me when Relay opens/);

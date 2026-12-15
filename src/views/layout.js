@@ -134,10 +134,12 @@ ${footer(c, { switchPath, extra: html`<span>${c.t('Requests by {product}', { pro
 const APP_NAV = [
   ['/app', tk('Requests')],
   ['/app/appointments', tk('Appointments')],
+  ['/app/network', tk('Connections')],
   ['/app/availability', tk('Availability')],
   ['/app/services', tk('Services')],
   ['/app/upgrades', tk('Upgrades')],
   ['/app/hours', tk('Quiet hours')],
+  ['/app/recovery', tk('Missed booking')],
   ['/app/share', tk('Share')],
   ['/app/plan', tk('Plan')],
   ['/app/settings', tk('Settings')],
@@ -158,7 +160,7 @@ export function appPage(c, { title, body, current = '/app', banners = [] }) {
     <form class="inline" method="post" action="/logout"><button class="btn btn-link btn-small" type="submit">${t('Log out')}</button></form>
   </div>
   <nav class="nav" aria-label="${t('Dashboard')}">
-    <ul>${APP_NAV.filter(([path]) => c.user.role !== 'staff' || ['/app', '/app/appointments', '/app/availability', '/app/account'].includes(path)).map(
+    <ul>${APP_NAV.filter(([path]) => c.user.role !== 'staff' || ['/app', '/app/appointments', '/app/availability', '/app/recovery', '/app/account'].includes(path)).map(
       ([href, label]) => html`<li><a href="${href}"${href === current ? raw(' aria-current="page"') : ''}>${t(label)}</a></li>`,
     )}</ul>
   </nav>

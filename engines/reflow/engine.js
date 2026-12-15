@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 /*!
- * Reflow engine · v0.1.0 · RRN SaaS
+ * Reflow engine · v0.3.0 · RRN SaaS
  *
  * Turns "fully booked" into an upgraded booking in a quiet hour,
  * at exactly the standard price.
@@ -9,13 +9,13 @@
  * The same file runs unchanged in Node, in browsers and on Cloudflare Workers,
  * so it can be lifted out of the SaaS and licensed on its own.
  *
- * Invariants (each one is also enforced by a CHECK constraint in the database):
+ * Invariants (I1 and I2 have database CHECKs, I3 has a conditional write):
  *   I1  An offer's price is exactly the service's standard price. Never a discount.
  *   I2  An offer adds at least MIN_UPLIFT_PCT (30%) of the base service time.
  *   I3  An offer sits inside a quiet-hour window the salon declared, within its capacity.
  */
 
-export const ENGINE = Object.freeze({ name: 'reflow', version: '0.1.0' });
+export const ENGINE = Object.freeze({ name: 'reflow', version: '0.3.0' });
 
 export const MIN_UPLIFT_PCT = 30;
 
@@ -40,7 +40,6 @@ export const DEFAULTS = Object.freeze({
   gridMin: 30, // candidate start times step from the window start
 });
 
-const MAX_POOL = 12; // upgrades considered per service (2^12 subsets at most)
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /* ------------------------------------------------------------------ */
@@ -135,6 +134,7 @@ function applies(upgrade, service) {
   return (
     upgrade &&
     upgrade.active !== 0 &&
+    upgrade.needs_review !== 1 &&
     isInt(upgrade.id) &&
     isInt(upgrade.added_min) &&
     upgrade.added_min > 0 &&
@@ -150,31 +150,43 @@ function applies(upgrade, service) {
 export function selectBundle(service, upgrades, upliftPct = MIN_UPLIFT_PCT) {
   if (!service || !isInt(service.duration_min) || service.duration_min <= 0) return null;
   const need = requiredAddedMin(service.duration_min, upliftPct);
-  const pool = (upgrades || [])
-    .filter((u) => applies(u, service))
-    .sort((a, b) => a.added_min - b.added_min || a.id - b.id)
-    .slice(0, MAX_POOL);
-
+  // Keep the best path to each reachable total below the threshold.
+  // A path at or above the threshold cannot improve by adding minutes.
+  const pool = (upgrades || []).filter((u) => applies(u, service)).sort((a, b) => a.id - b.id);
+  // Two copies of one treatment cannot be sold as two different benefits.
+  // Consider alternatives of the same name in one step of the search.
+  const normalized = name => String(name || '').normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
+  const groups = new Map();
+  const seen = new Set();
+  for (const item of pool) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    const key = normalized(item.name) || item.id;
+    if (key === normalized(service.name)) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  const paths = new Map([[0, { added_min: 0, items: [], ids: [] }]]);
   let best = null;
-  for (let mask = 1; mask < 1 << pool.length; mask++) {
-    let sum = 0;
-    const items = [];
-    for (let i = 0; i < pool.length; i++) {
-      if (mask & (1 << i)) {
-        sum += pool[i].added_min;
-        items.push(pool[i]);
+  for (const group of groups.values()) {
+    const prior = [...paths.values()];
+    for (const item of group) {
+      // For standalone use, an omitted flag retains the original engine API.
+      // The application always supplies a flag and defaults to standalone care.
+      const single = item.stackable === 0 || item.stackable === false;
+      for (const path of single ? [paths.get(0)] : prior) {
+        const sum = path.added_min + item.added_min;
+        if (single && sum < need) continue;
+        const previous = sum < need ? paths.get(sum) : best;
+        if (previous && (sum > previous.added_min ||
+            (sum === previous.added_min && path.items.length + 1 > previous.items.length))) continue;
+        const ids = [...path.ids, item.id].sort((a, b) => a - b);
+        if (previous && sum === previous.added_min && ids.length === previous.ids.length &&
+            compareIds(ids, previous.ids) >= 0) continue;
+        const candidate = { added_min: sum, items: [...path.items, item], ids };
+        if (sum >= need) best = candidate;
+        else paths.set(sum, candidate);
       }
-    }
-    if (sum < need) continue;
-    const ids = items.map((u) => u.id).sort((a, b) => a - b);
-    if (
-      !best ||
-      sum < best.added_min ||
-      (sum === best.added_min &&
-        (items.length < best.items.length ||
-          (items.length === best.items.length && compareIds(ids, best.ids) < 0)))
-    ) {
-      best = { added_min: sum, items, ids };
     }
   }
   if (!best) return null;
@@ -205,18 +217,35 @@ function isValidWindow(w) {
   );
 }
 
+export function coversService(window, service) {
+  return isValidWindow(window) && (window.service_id == null || window.service_id === service.id);
+}
+
+export function serviceFit(service, upgrades, windows, pct) {
+  const bundle = service.active === 0 ? null : selectBundle(service, upgrades, pct);
+  const total = bundle ? service.duration_min + bundle.added_min : null;
+  const fits = Boolean(bundle && windows.some(w => coversService(w, service) && w.end_min - w.start_min >= total));
+  return { bundle, total, fits };
+}
+
 function assertNow(now) {
   if (!now || !DATE_RE.test(String(now.date)) || !isInt(now.min) || now.min < 0 || now.min > 1439) {
     throw new TypeError('Reflow engine: "now" must be { date: "YYYY-MM-DD", min: 0..1439 } in salon local time');
   }
 }
 
-function overlapCount(busy, date, start, end) {
-  let n = 0;
+// A pooled chair is occupied on [start, end). Adjacent bookings can
+// share the same chair. Build the load once per date, including blocks.
+function dayLoad(busy, date) {
+  const load = new Int32Array(1441);
   for (const b of busy) {
-    if (b.slot_date === date && b.start_min < end && b.end_min > start) n += Number.isSafeInteger(b.units) && b.units > 0 ? b.units : 1;
+    if (b.slot_date !== date) continue;
+    const units = isInt(b.units) && b.units > 0 ? b.units : 1;
+    load[b.start_min] += units;
+    load[b.end_min] -= units;
   }
-  return n;
+  for (let m = 1; m < 1440; m++) load[m] += load[m - 1];
+  return load;
 }
 
 /** Stable identifier of one offer: date, start minute and the upgrade ids. */
@@ -269,6 +298,10 @@ export function computeOffers(input) {
     horizonDays = DEFAULTS.horizonDays,
     maxOffers = DEFAULTS.maxOffers,
     gridMin = DEFAULTS.gridMin,
+    dateOnly = '',
+    fromMin = 0,
+    untilMin = 1440,
+    acceptSlot = () => true,
   } = input || {};
   assertNow(now);
 
@@ -289,7 +322,7 @@ export function computeOffers(input) {
   const bundle = selectBundle(service, upgrades, pct);
   if (!bundle) return waitlist(REASON.NO_UPGRADE_BUNDLE, { required_added_min: required });
 
-  const usable = (windows || []).filter(isValidWindow);
+  const usable = (windows || []).filter(w => coversService(w, service));
   if (!usable.length) return waitlist(REASON.NO_QUIET_HOURS, { required_added_min: required, bundle });
 
   const total = service.duration_min + bundle.added_min;
@@ -300,19 +333,24 @@ export function computeOffers(input) {
   for (let d = 0; d < horizonDays && offers.length < maxOffers; d++) {
     const date = addDays(now.date, d);
     const weekday = isoWeekday(date);
-    let best = null;
+    if (dateOnly && dateOnly !== date) continue;
+    const starts = new Map();
     for (const w of usable) {
       if (w.weekday !== weekday) continue;
       for (let t = w.start_min; t + total <= w.end_min; t += step) {
-        if (best && t >= best.start) break;
-        if (d * 1440 + t < earliest) continue;
-        if (overlapCount(busy, date, t, t + total) < w.capacity) {
-          best = { start: t, capacity: w.capacity };
-          break;
-        }
+        if (d * 1440 + t < earliest || t < fromMin || t + total > untilMin) continue;
+        starts.set(t, Math.max(starts.get(t) || 0, w.capacity));
       }
     }
-    if (best) offers.push(makeOffer(service, bundle, pct, date, weekday, best.start, best.capacity));
+    if (!starts.size) continue;
+    const load = dayLoad(busy, date);
+    for (const [start, capacity] of [...starts].sort(([a], [b]) => a - b)) {
+      if (load.subarray(start, start + total).some((units) => units >= capacity)) continue;
+      const candidate = makeOffer(service, bundle, pct, date, weekday, start, capacity);
+      if (!acceptSlot(candidate)) continue;
+      offers.push(candidate);
+      if (!dateOnly || offers.length >= maxOffers) break;
+    }
   }
 
   if (!offers.length) return waitlist(REASON.NO_FREE_SLOT, { required_added_min: required, bundle });

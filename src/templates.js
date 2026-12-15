@@ -5,6 +5,7 @@
 
 import { tk } from './i18n/index.js';
 
+// Service and upgrade at the same index form one editable pair.
 export const TEMPLATES = [
   {
     id: 'hair',
@@ -17,9 +18,9 @@ export const TEMPLATES = [
     ],
     upgrades: [
       [tk('Deep conditioning treatment'), 15],
-      [tk('Scalp massage'), 10],
-      [tk('Gloss treatment'), 20],
       [tk('Extended styling'), 15],
+      [tk('Hair mask & extended styling'), 30],
+      [tk('Repair treatment & extended styling'), 40],
     ],
     demoPrices: [4000, 3500, 8500, 14000],
   },
@@ -33,10 +34,10 @@ export const TEMPLATES = [
       [tk('Hot towel shave'), 30],
     ],
     upgrades: [
-      [tk('Hot towel treatment'), 10],
-      [tk('Beard oil treatment'), 5],
       [tk('Scalp massage'), 10],
-      [tk('Face mask'), 15],
+      [tk('Hot towel treatment'), 10],
+      [tk('Hot towel treatment & beard oil'), 15],
+      [tk('Aftershave care'), 10],
     ],
     demoPrices: [2500, 1500, 3500, 3000],
   },
@@ -50,10 +51,10 @@ export const TEMPLATES = [
       [tk('Gel pedicure'), 60],
     ],
     upgrades: [
-      [tk('Hand massage'), 10],
       [tk('Paraffin treatment'), 15],
-      [tk('Cuticle care'), 10],
-      [tk('Nail art accent'), 10],
+      [tk('Hand massage'), 15],
+      [tk('Foot massage'), 15],
+      [tk('Foot mask & massage'), 20],
     ],
     demoPrices: [3500, 2500, 4000, 5000],
   },
@@ -67,10 +68,10 @@ export const TEMPLATES = [
       [tk('Waxing'), 30],
     ],
     upgrades: [
-      [tk('Face mask'), 15],
-      [tk('Hand massage'), 10],
-      [tk('Eye treatment'), 10],
+      [tk('Eye treatment'), 15],
       [tk('Extended massage'), 15],
+      [tk('Brow styling'), 10],
+      [tk('Soothing aftercare'), 10],
     ],
     demoPrices: [6000, 6500, 3000, 3500],
   },

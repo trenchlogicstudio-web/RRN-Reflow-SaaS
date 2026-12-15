@@ -6,6 +6,7 @@
 import { randomToken, shortRef } from './crypto.js';
 import { appendEvent } from './events.js';
 import { localNow, fmtTime } from './time.js';
+import { holdDeadline } from './availability.js';
 import { seed } from './stats.js';
 import { computeOffers } from '../engines/reflow/engine.js';
 import { TEMPLATES } from './templates.js';
@@ -49,8 +50,10 @@ export async function createDemoSalon(db, { t, now, timezone }) {
       db.prepare('INSERT INTO services (salon_id, name, duration_min, price_cents, created_at) VALUES (?, ?, ?, ?, ?)').bind(salonId, t(name), minutes, template.demoPrices[i], stamp),
     );
   });
-  template.upgrades.forEach(([name, minutes]) => {
-    statements.push(db.prepare('INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at) VALUES (?, NULL, ?, ?, ?)').bind(salonId, t(name), minutes, stamp));
+  template.upgrades.forEach(([name, minutes], i) => {
+    statements.push(db.prepare(`INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at)
+      VALUES (?, (SELECT id FROM services WHERE salon_id = ? ORDER BY id LIMIT 1 OFFSET ?), ?, ?, ?)`)
+      .bind(salonId, salonId, i, t(name), minutes, stamp));
   });
   for (const [weekday, start, end, capacity] of [
     [1, 600, 720, 1],
@@ -68,7 +71,7 @@ export async function createDemoSalon(db, { t, now, timezone }) {
 
   // Sample client requests, made by the engine itself so they follow every rule.
   const services = (await db.prepare('SELECT id, name, duration_min, price_cents, active FROM services WHERE salon_id = ? ORDER BY id').bind(salonId).all()).results;
-  const upgrades = (await db.prepare('SELECT id, name, added_min, active, service_id FROM upgrades WHERE salon_id = ? ORDER BY id').bind(salonId).all()).results;
+  const upgrades = (await db.prepare('SELECT id, name, added_min, active, service_id, stackable, needs_review FROM upgrades WHERE salon_id = ? ORDER BY id').bind(salonId).all()).results;
   const windows = (await db.prepare('SELECT id, weekday, start_min, end_min, capacity FROM windows WHERE salon_id = ?').bind(salonId).all()).results;
   const local = localNow(timezone, now);
   const busy = [];
@@ -89,13 +92,14 @@ export async function createDemoSalon(db, { t, now, timezone }) {
       .prepare(
         `INSERT INTO requests (salon_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min, uplift_pct,
            upgrades_json, standard_price_cents, price_cents, currency, slot_date, start_min, end_min, capacity, client_name, client_contact,
-           consent_at, consent_version, created_at, decided_at, locale)
-         VALUES (?, ?, ?, 'offer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           consent_at, consent_version, created_at, decided_at, locale, hold_expires_at, notice_min)
+         VALUES (?, ?, ?, 'offer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT cancel_notice_min FROM salons WHERE id = ?))`,
       )
       .bind(
         salonId, randomToken(24), ref, status, offer.service_id, offer.service_name, offer.base_min, offer.added_min, offer.total_min,
         offer.uplift_pct, JSON.stringify(offer.upgrades), offer.standard_price_cents, offer.price_cents, currency, offer.slot_date,
         offer.start_min, offer.end_min, offer.capacity, name, contact, stamp, CONSENT_VERSION, stamp, status === 'confirmed' ? stamp : null, t.locale,
+        status === 'pending' ? holdDeadline({ timezone, hold_hours: 24 }, offer, now) : null, salonId,
       )
       .run();
     await appendEvent(

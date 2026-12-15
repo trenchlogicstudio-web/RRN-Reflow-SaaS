@@ -1,0 +1,983 @@
+<!doctype html>
+<!-- Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT -->
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#153c36">
+<title>RRN · When the time a client wants is taken</title>
+<style>
+:root{--ink:#183934;--muted:#51645e;--paper:#f3f2eb;--line:#cdd4ca;--deep:#123f37;--lime:#e1f484;--berry:#823e5d;--serif:Georgia,"Liberation Serif",serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Liberation Sans",Arial,sans-serif;overflow-wrap:anywhere}
+button,select,input{font:inherit;color:inherit}
+button,select,summary{cursor:pointer}
+button{background:#fff;border:1px solid var(--line);min-height:44px;border-radius:10px;font-weight:600;padding:.6rem 1rem}
+button:hover{border-color:var(--deep)}
+:focus-visible{outline:3px solid #a23f65;outline-offset:3px}
+.wrap{max-width:1024px;padding-left:clamp(15px,4vw,42px);padding-right:clamp(15px,4vw,42px);margin:auto}
+header{color:#fff;background:var(--deep)}
+nav,.flex,.brand,.tabs,.numbers{display:flex;align-items:center;gap:.65rem}
+nav,.flex,.numbers{justify-content:space-between}
+nav{padding-top:.95rem;padding-bottom:.95rem}
+.logo{margin-right:.5rem}.brand{gap:0;font-size:1.23rem;font-weight:800;letter-spacing:-.04em}
+.logo{display:grid;gap:3px;width:1.75rem}
+.logo i{height:5px;background:var(--lime);border-radius:4px}
+.logo i:first-child{width:60%}.logo i:nth-child(2){width:80%}
+.top-label,.label,.chip,.stamp{font-weight:650;letter-spacing:.11em;text-transform:uppercase;font-size:.72rem}
+.top-label{text-align:right;font-size:.66rem;color:var(--lime)}
+.tabs{position:relative;margin:1.3rem 0 2rem;gap:0;border-bottom:1px solid var(--line)}
+.tabs button{border:none;border-radius:0;background:none;color:var(--muted);font-size:.94rem;margin-bottom:-1px;padding:.65rem 1.4rem}
+.tabs [aria-pressed=true]{box-shadow:inset 0 -3px var(--deep);color:var(--deep)}
+.dot:after{content:'';display:inline-block;width:7px;height:7px;background:var(--berry);border-radius:50%;margin-left:.32rem}
+.split{display:grid;grid-template-columns:minmax(0, .9fr) minmax(0, 1.1fr);gap:clamp(1.2rem,5vw,4rem);align-items:start}
+h1,h2,h3,p{margin:0}
+h1,h2,h3,.figure{font-family:var(--serif);letter-spacing:-.034em;font-weight:normal;line-height:1.06}
+h1{font-size:clamp(2.15rem,4.8vw,3.65rem);margin:.45rem 0 .8rem}
+h1[tabindex="-1"]:focus{outline:none}h1 em{color:var(--berry)}
+h2{font-size:1.65rem}h3{font-size:1.4rem}
+.label,.stamp{color:var(--muted)}
+.muted{color:var(--muted)}.small{font-size:.89rem}
+.service{margin:1.5rem 0;padding:1.1rem 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.service p{margin-top:.2rem}
+.chip,.pill{display:inline-block;padding:.21rem .68rem;background:#e7f2e4;color:var(--deep);border-radius:99px}
+.chip.nexus{background:#f5e3ed;color:#772f53}.chip.relay{background:#f5e9ce;color:#684919}
+.pill{font-size:.88rem;background:var(--lime);font-weight:650}
+label{display:block;font-size:.9rem;font-weight:650}
+select,input[type=number]{min-width:0;margin:.4rem 0;width:100%;min-height:46px;background:white;border:1px solid #8da29b;border-radius:10px;padding:.55rem .6rem}
+.stack{display:grid;gap:.9rem}
+.eligibility{margin-top:.6rem;border-left:3px solid var(--deep);padding:.45rem .75rem;background:#eaf2ec;color:#20493b;font-size:.9rem}
+.eligibility.closed{border-color:#9d5949;background:#ffefe7;color:#6a3025}
+select{min-width:0;max-width:100%;text-overflow:ellipsis}
+.warning{color:#8b3426;font-weight:650}.box p{overflow-wrap:anywhere}
+.offer,.box,.note{border:1px solid var(--line);background:#fff;border-radius:18px;padding:clamp(1rem,2.8vw,1.6rem)}
+.offer h2,.box h2,.note h2{margin:.75rem 0 .25rem}
+.stamp{letter-spacing:.035em}
+.bar{display:block;width:100%;height:8px;margin:.85rem 0 .34rem;border:0;border-radius:99px;overflow:hidden;appearance:none;background:var(--berry);color:var(--deep)}
+.bar::-webkit-progress-bar{background:var(--berry)}
+.bar::-webkit-progress-value{background:var(--deep)}
+.bar::-moz-progress-bar{background:var(--deep)}
+.price{font-weight:700;font-size:1.4rem;letter-spacing:-.035em}
+.bonus{color:var(--berry);font-weight:600}
+.wide{width:100%}
+.primary{color:white;background:var(--deep);border-color:var(--deep)}
+.offer .actions{margin-top:1rem}
+.actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1.1rem}
+.actions button{flex:1 1 auto}
+.note{color:white;background:var(--deep);border:none}
+.note .label,.note .figure{color:var(--lime)}
+.note .pill{color:var(--ink)}
+.note .muted{color:#ceded6}
+.figure{font-size:clamp(2.65rem,6vw,4rem);margin:.55rem 0 .8rem}
+.numbers{padding:.55rem 0;border-bottom:1px solid #ffffff33;align-items:baseline}
+.numbers b{text-align:right;font-variant-numeric:tabular-nums}
+#demo select:disabled{opacity:.66;cursor:default}
+.controls{display:grid;gap:.5rem;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);margin-top:.72rem}
+.controls label,.fields label{min-width:0}
+.grid-title .stamp{font-variant-numeric:tabular-nums}
+#explain{margin:.1rem 0 .9rem}
+#servicePrice{font-variant-numeric:tabular-nums}
+.compact{letter-spacing:.02em;font-size:.8rem;font-weight:650}
+#demo button[disabled]{opacity:.56;cursor:default}
+.history{list-style:none;margin:1rem 0;padding:0}
+.history li{padding:.5rem 0;border-bottom:1px solid var(--line)}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:.65rem;margin-top:1rem}
+.fields label{display:flex;flex-direction:column;justify-content:space-between;font-size:.85rem}
+input[type=range]{display:block;accent-color:var(--deep);width:100%;margin:0;min-height:40px}
+details{margin-top:1rem;font-size:.9rem}
+summary{font-weight:650}details p,.pad{margin-top:.7rem}
+.grid-title{margin:.1rem 0 .9rem}
+.grid-title .stamp{color:var(--berry)}
+.offer .flex,.service .flex{flex-wrap:wrap}
+footer{padding:1.3rem 0;margin:2.2rem 0 1rem;border-top:1px solid var(--line);color:var(--muted);font-size:.81rem}
+footer button{font-size:.86rem;margin-top:.5rem}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:720px){
+ .split{grid-template-columns:minmax(0,1fr)}.tabs{margin:.4rem 0 1.35rem}
+ .tabs button{flex:auto;padding:.55rem .18rem;font-size:.88rem}
+ nav{padding-top:.7rem;padding-bottom:.7rem}.service{margin:1rem 0;padding:.8rem 0}
+ #ct{font-size:clamp(1.82rem,8.7vw,2.4rem);margin:.25rem 0 .4rem} #ct br{display:none} .intro details{margin-top:.45rem} .service{margin:.8rem 0;padding:.55rem 0}.offer .muted{font-size:.89rem}.intro .muted{font-size:.94rem}
+}
+@media(max-width:350px){.fields{grid-template-columns:1fr}.tabs button{font-size:.82rem}.grid-title{flex-wrap:wrap}.top-label{letter-spacing:.045em;font-size:.6rem}.controls{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:no-preference){button{transition:background-color .15s,box-shadow .15s}}
+</style></head>
+<body>
+<header><nav class="wrap" aria-label="Identity">
+  <span class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>RRN</span>
+  <span class="top-label">Trench Logic Studio &nbsp;/&nbsp; Demo</span>
+</nav></header>
+<main class="wrap" id="demo">
+  <div class="tabs" role="group" aria-label="Choose a view">
+    <button data-tab="client">Client</button><button data-tab="desk">Front desk</button><button data-tab="value">Economics</button>
+  </div>
+  <noscript>Open this file in a browser with JavaScript enabled to run the offline demo.</noscript>
+  <p id="announce" class="sr" role="status"></p>
+  <section id="client" aria-labelledby="ct">
+    <div class="split">
+      <div class="intro">
+        <span class="label">Studio Lumen &nbsp;/&nbsp; Central</span>
+        <h1 id="ct">Saturday is full. <br><em>Try Tuesday.</em></h1>
+        <p class="muted">A client wanted Saturday at 11:00. See what happens when the front desk checks the main calendar.</p>
+        <label class="pad" for="access">How did this client arrive?</label>
+        <select id="access">
+          <option value="invite">Time taken · private invitation</option>
+          <option value="free">Time available · normal booking</option>
+          <option value="public">Public link · no prior request</option>
+          <option value="repeat">Same contact · 28 days later</option>
+          <option value="expired">Invitation older than 24 hours</option>
+        </select>
+        <div class="eligibility" id="policy" role="status"></div>
+        <div class="controls">
+          <label>Service<select id="service"><option value="1">Cut &amp; finish</option><option value="2">Colour refresh</option></select></label>
+          <label>Finish by<select id="until"><option value="1440">Any time</option><option value="720">12:00</option><option value="840">14:00</option><option value="900">15:00</option><option value="960">16:00</option></select></label>
+        </div>
+        <p id="servicePrice" class="small muted"></p>
+        <label class="pad" for="scenario">Who has space?</label>
+        <select id="scenario">
+          <option value="0">Check all locations</option>
+          <option value="1">Central is full</option>
+          <option value="2">Only partners have space</option>
+          <option value="3">All locations are full</option>
+          <option value="reopened" hidden disabled>Central has reopened</option>
+        </select>
+        <details><summary>How is the order decided?</summary>
+          <p>Reflow starts here. Relay offers a sister location. Nexus sorts approved partners by recorded outcomes. Earlier times break ties. The client chooses where to send the request.</p>
+          <p>Nexus starts with two assumed completions and two assumed misses. A miss is a decline, expiry or salon cancellation. No-shows and client cancellations do not count. All histories here are fictional.</p>
+        </details>
+      </div>
+      <div><div class="flex grid-title"><span class="label" id="qty"></span><span class="stamp">Tuesday · 9 March 2027</span></div><p id="explain" class="small muted"></p><div class="stack" id="offers"></div></div>
+    </div>
+  </section>
+  <section hidden id="desk" aria-labelledby="dt"></section>
+  <section hidden id="value" aria-labelledby="vt">
+    <div class="split">
+      <div class="intro"><span class="label" id="modelService">Scenario calculator</span>
+        <h1 id="vt">Does extra time <em>pay off?</em></h1>
+        <p class="muted">Some clients would have booked anyway. Estimate the share of completed visits that the salon would otherwise have lost.</p>
+        <div class="service">
+          <label class="flex" for="share">Additional visits <output id="percent">50%</output></label>
+          <input type="range" id="share" min="0" max="100" value="50" step="1">
+        </div>
+        <p class="muted small pad">Use 0% for local work or a sister location. For partner visits enter the agreed rate, for example 5%. This model is for the receiving salon.</p>
+        <div class="fields">
+          <label>Completed visits<input id="visits" type="number" value="30" min="1" max="10000" required></label>
+          <label>Base cost per visit (€)<input id="base" type="number" value="14" min="0" max="1000" step=".01" required></label>
+          <label>Extra cost per visit (€)<input id="extra" type="number" value="5" min="0" max="1000" step=".01" required></label>
+          <label>Displaced margin for period (€)<input id="lost" type="number" value="0" min="0" max="1000000" step=".01" required></label>
+          <label>Partner fee per visit (%)<input id="fee" type="number" value="0" min="0" max="25" step="1" required></label>
+          <label>Fixed cost for period (€)<input id="fixed" type="number" value="60" min="0" max="100000" step=".01" required></label>
+        </div>
+      </div>
+      <div>
+        <div class="note" aria-live="polite" id="calc"></div>
+        <details open><summary>What this estimate includes</summary>
+          <p>Only additional visits contribute the listed price less the usual cost. Every upgraded visit incurs extra labour and supplies. Deduct fixed costs and margin lost on other appointments once.</p>
+          <p>Count a visit moved between branches only once. Check whether the group would have kept it anyway. An independent partner’s sale belongs to that partner.</p>
+          <p>Fictional inputs, independent of the visit log. Switching services resets costs. Use one period. This assumes full collection and excludes taxes and longer-term effects.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+  <footer>RRN · Reflow / Relay / Nexus · 0.6.0<br>Offline simulation. All salons, visits and outcomes are fictional. No messages or payments are sent. Reloading clears this session.<br><button id="reset">Reset demo</button></footer>
+</main>
+<script>// RRN offline demo: built from demo/client.js and the RRN engines by build.js (no dependencies). Do not edit by hand.
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+
+// engines/reflow/engine.js
+const __m0 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+/*!
+ * Reflow engine · v0.3.0 · RRN SaaS
+ *
+ * Turns "fully booked" into an upgraded booking in a quiet hour,
+ * at exactly the standard price.
+ *
+ * Pure and deterministic: no I/O, no clock, no randomness, zero dependencies.
+ * The same file runs unchanged in Node, in browsers and on Cloudflare Workers,
+ * so it can be lifted out of the SaaS and licensed on its own.
+ *
+ * Invariants (I1 and I2 have database CHECKs, I3 has a conditional write):
+ *   I1  An offer's price is exactly the service's standard price. Never a discount.
+ *   I2  An offer adds at least MIN_UPLIFT_PCT (30%) of the base service time.
+ *   I3  An offer sits inside a quiet-hour window the salon declared, within its capacity.
+ */
+
+const ENGINE = Object.freeze({ name: 'reflow', version: '0.3.0' });
+
+const MIN_UPLIFT_PCT = 30;
+
+const DISCOUNT_VIOLATION = 'INVARIANT VIOLATION: non-standard price forbidden';
+
+const STATUS = Object.freeze({
+  UPGRADE_REDIRECT: 'upgrade_redirect',
+  WAITLIST_ONLY: 'waitlist_only',
+});
+
+const REASON = Object.freeze({
+  SERVICE_UNAVAILABLE: 'service_unavailable',
+  NO_UPGRADE_BUNDLE: 'no_upgrade_bundle',
+  NO_QUIET_HOURS: 'no_quiet_hours',
+  NO_FREE_SLOT: 'no_free_slot',
+});
+
+const DEFAULTS = Object.freeze({
+  leadMin: 120, // earliest offer: this many minutes after "now"
+  horizonDays: 14, // look this many days ahead, today included
+  maxOffers: 3, // at most this many offers, one per day
+  gridMin: 30, // candidate start times step from the window start
+});
+
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/* ------------------------------------------------------------------ */
+/* Calendar helpers (wall-clock dates, no time zones involved)         */
+/* ------------------------------------------------------------------ */
+
+function dateToUTC(date) {
+  const m = DATE_RE.exec(String(date));
+  if (!m) throw new TypeError(`Reflow engine: invalid date "${date}"`);
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+/** 'YYYY-MM-DD' + n days → 'YYYY-MM-DD' */
+function addDays(date, n) {
+  return new Date(dateToUTC(date) + n * 86400000).toISOString().slice(0, 10);
+}
+
+/** ISO weekday of a 'YYYY-MM-DD' date: 1 = Monday … 7 = Sunday */
+function isoWeekday(date) {
+  const wd = new Date(dateToUTC(date)).getUTCDay();
+  return wd === 0 ? 7 : wd;
+}
+
+function isInt(v) {
+  return Number.isSafeInteger(v);
+}
+
+/* ------------------------------------------------------------------ */
+/* Invariants                                                          */
+/* ------------------------------------------------------------------ */
+
+/** The salon's uplift setting, never below the canon minimum. */
+function effectiveUpliftPct(pct) {
+  const n = Math.floor(Number(pct));
+  return Number.isFinite(n) && n > MIN_UPLIFT_PCT ? n : MIN_UPLIFT_PCT;
+}
+
+/** Smallest number of extra minutes that satisfies the uplift rule. */
+function requiredAddedMin(baseMin, pct) {
+  return Math.ceil((baseMin * effectiveUpliftPct(pct)) / 100);
+}
+
+/** I1: the offer price must equal the standard price, exactly. */
+function assertNoDiscount(offer, service) {
+  const std = service ? service.price_cents : undefined;
+  if (
+    !isInt(std) ||
+    std < 0 ||
+    !offer ||
+    offer.price_cents !== std ||
+    offer.standard_price_cents !== std
+  ) {
+    throw new Error(DISCOUNT_VIOLATION);
+  }
+}
+
+/** I2: the offer must add at least the required share of service time. */
+function assertMinUplift(offer) {
+  if (!offer || !isInt(offer.base_min) || offer.base_min <= 0 || !isInt(offer.added_min) || offer.added_min < 0) {
+    throw new Error('INVARIANT VIOLATION: offer duration missing');
+  }
+  if (offer.total_min !== offer.base_min + offer.added_min) {
+    throw new Error('INVARIANT VIOLATION: offer duration mismatch');
+  }
+  const required = isInt(offer.uplift_pct) ? offer.uplift_pct : MIN_UPLIFT_PCT;
+  if (required < MIN_UPLIFT_PCT || offer.added_min * 100 < offer.base_min * required) {
+    const actual = (offer.added_min * 100) / offer.base_min;
+    throw new Error(
+      `INVARIANT VIOLATION: uplift ${actual.toFixed(1)}% < required ${Math.max(required, MIN_UPLIFT_PCT)}%`,
+    );
+  }
+}
+
+/** Both invariants that can be checked on a single offer. */
+function assertOffer(offer, service) {
+  assertNoDiscount(offer, service);
+  assertMinUplift(offer);
+}
+
+/* ------------------------------------------------------------------ */
+/* Upgrade bundle                                                      */
+/* ------------------------------------------------------------------ */
+
+function compareIds(a, b) {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return a.length - b.length;
+}
+
+function applies(upgrade, service) {
+  return (
+    upgrade &&
+    upgrade.active !== 0 &&
+    upgrade.needs_review !== 1 &&
+    isInt(upgrade.id) &&
+    isInt(upgrade.added_min) &&
+    upgrade.added_min > 0 &&
+    (upgrade.service_id == null || upgrade.service_id === service.id)
+  );
+}
+
+/**
+ * The smallest set of salon-defined upgrades that reaches the uplift minimum.
+ * Smallest = fewest extra minutes; ties → fewer items; ties → lowest ids.
+ * Returns null when no combination reaches the minimum.
+ */
+function selectBundle(service, upgrades, upliftPct = MIN_UPLIFT_PCT) {
+  if (!service || !isInt(service.duration_min) || service.duration_min <= 0) return null;
+  const need = requiredAddedMin(service.duration_min, upliftPct);
+  // Keep the best path to each reachable total below the threshold.
+  // A path at or above the threshold cannot improve by adding minutes.
+  const pool = (upgrades || []).filter((u) => applies(u, service)).sort((a, b) => a.id - b.id);
+  // Two copies of one treatment cannot be sold as two different benefits.
+  // Consider alternatives of the same name in one step of the search.
+  const normalized = name => String(name || '').normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
+  const groups = new Map();
+  const seen = new Set();
+  for (const item of pool) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    const key = normalized(item.name) || item.id;
+    if (key === normalized(service.name)) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  const paths = new Map([[0, { added_min: 0, items: [], ids: [] }]]);
+  let best = null;
+  for (const group of groups.values()) {
+    const prior = [...paths.values()];
+    for (const item of group) {
+      // For standalone use, an omitted flag retains the original engine API.
+      // The application always supplies a flag and defaults to standalone care.
+      const single = item.stackable === 0 || item.stackable === false;
+      for (const path of single ? [paths.get(0)] : prior) {
+        const sum = path.added_min + item.added_min;
+        if (single && sum < need) continue;
+        const previous = sum < need ? paths.get(sum) : best;
+        if (previous && (sum > previous.added_min ||
+            (sum === previous.added_min && path.items.length + 1 > previous.items.length))) continue;
+        const ids = [...path.ids, item.id].sort((a, b) => a - b);
+        if (previous && sum === previous.added_min && ids.length === previous.ids.length &&
+            compareIds(ids, previous.ids) >= 0) continue;
+        const candidate = { added_min: sum, items: [...path.items, item], ids };
+        if (sum >= need) best = candidate;
+        else paths.set(sum, candidate);
+      }
+    }
+  }
+  if (!best) return null;
+  const items = best.items
+    .slice()
+    .sort((a, b) => a.id - b.id)
+    .map((u) => ({ id: u.id, name: String(u.name), added_min: u.added_min }));
+  return { items, added_min: best.added_min, required_min: need };
+}
+
+/* ------------------------------------------------------------------ */
+/* Offers                                                              */
+/* ------------------------------------------------------------------ */
+
+function isValidWindow(w) {
+  return (
+    w &&
+    isInt(w.weekday) &&
+    w.weekday >= 1 &&
+    w.weekday <= 7 &&
+    isInt(w.start_min) &&
+    isInt(w.end_min) &&
+    w.start_min >= 0 &&
+    w.end_min <= 1440 &&
+    w.end_min > w.start_min &&
+    isInt(w.capacity) &&
+    w.capacity >= 1
+  );
+}
+
+function coversService(window, service) {
+  return isValidWindow(window) && (window.service_id == null || window.service_id === service.id);
+}
+
+function serviceFit(service, upgrades, windows, pct) {
+  const bundle = service.active === 0 ? null : selectBundle(service, upgrades, pct);
+  const total = bundle ? service.duration_min + bundle.added_min : null;
+  const fits = Boolean(bundle && windows.some(w => coversService(w, service) && w.end_min - w.start_min >= total));
+  return { bundle, total, fits };
+}
+
+function assertNow(now) {
+  if (!now || !DATE_RE.test(String(now.date)) || !isInt(now.min) || now.min < 0 || now.min > 1439) {
+    throw new TypeError('Reflow engine: "now" must be { date: "YYYY-MM-DD", min: 0..1439 } in salon local time');
+  }
+}
+
+// A pooled chair is occupied on [start, end). Adjacent bookings can
+// share the same chair. Build the load once per date, including blocks.
+function dayLoad(busy, date) {
+  const load = new Int32Array(1441);
+  for (const b of busy) {
+    if (b.slot_date !== date) continue;
+    const units = isInt(b.units) && b.units > 0 ? b.units : 1;
+    load[b.start_min] += units;
+    load[b.end_min] -= units;
+  }
+  for (let m = 1; m < 1440; m++) load[m] += load[m - 1];
+  return load;
+}
+
+/** Stable identifier of one offer: date, start minute and the upgrade ids. */
+function offerKey(date, startMin, upgradeIds) {
+  return `${date}@${startMin}#${upgradeIds.length ? upgradeIds.join('.') : '0'}`;
+}
+
+function makeOffer(service, bundle, pct, date, weekday, start, capacity) {
+  const offer = {
+    key: offerKey(date, start, bundle.items.map((u) => u.id)),
+    service_id: service.id,
+    service_name: String(service.name),
+    base_min: service.duration_min,
+    added_min: bundle.added_min,
+    total_min: service.duration_min + bundle.added_min,
+    uplift_pct: pct,
+    upgrades: bundle.items,
+    slot_date: date,
+    weekday,
+    start_min: start,
+    end_min: start + service.duration_min + bundle.added_min,
+    capacity,
+    standard_price_cents: service.price_cents,
+    price_cents: service.price_cents,
+  };
+  assertOffer(offer, service);
+  return offer;
+}
+
+/**
+ * Compute up to `maxOffers` upgraded offers for one service.
+ *
+ * input.service   { id, name, duration_min, price_cents, active }
+ * input.upgrades  [{ id, name, added_min, active, service_id|null }]
+ * input.windows   [{ id, weekday 1..7, start_min, end_min, capacity }]   quiet hours, salon local time
+ * input.busy      [{ slot_date, start_min, end_min }]                     requests already holding time
+ * input.now       { date: 'YYYY-MM-DD', min }                              salon local time
+ *
+ * Returns { status, reason, required_added_min, bundle, offers }.
+ */
+function computeOffers(input) {
+  const {
+    service,
+    upgrades = [],
+    windows = [],
+    busy = [],
+    now,
+    upliftPct = MIN_UPLIFT_PCT,
+    leadMin = DEFAULTS.leadMin,
+    horizonDays = DEFAULTS.horizonDays,
+    maxOffers = DEFAULTS.maxOffers,
+    gridMin = DEFAULTS.gridMin,
+    dateOnly = '',
+    fromMin = 0,
+    untilMin = 1440,
+    acceptSlot = () => true,
+  } = input || {};
+  assertNow(now);
+
+  const pct = effectiveUpliftPct(upliftPct);
+  const waitlist = (reason, extra = {}) => ({
+    status: STATUS.WAITLIST_ONLY,
+    reason,
+    required_added_min: null,
+    bundle: null,
+    offers: [],
+    ...extra,
+  });
+
+  if (!service || service.active === 0 || !isInt(service.duration_min) || service.duration_min <= 0) {
+    return waitlist(REASON.SERVICE_UNAVAILABLE);
+  }
+  const required = requiredAddedMin(service.duration_min, pct);
+  const bundle = selectBundle(service, upgrades, pct);
+  if (!bundle) return waitlist(REASON.NO_UPGRADE_BUNDLE, { required_added_min: required });
+
+  const usable = (windows || []).filter(w => coversService(w, service));
+  if (!usable.length) return waitlist(REASON.NO_QUIET_HOURS, { required_added_min: required, bundle });
+
+  const total = service.duration_min + bundle.added_min;
+  const step = isInt(gridMin) && gridMin > 0 ? gridMin : DEFAULTS.gridMin;
+  const earliest = now.min + Math.max(0, isInt(leadMin) ? leadMin : DEFAULTS.leadMin);
+  const offers = [];
+
+  for (let d = 0; d < horizonDays && offers.length < maxOffers; d++) {
+    const date = addDays(now.date, d);
+    const weekday = isoWeekday(date);
+    if (dateOnly && dateOnly !== date) continue;
+    const starts = new Map();
+    for (const w of usable) {
+      if (w.weekday !== weekday) continue;
+      for (let t = w.start_min; t + total <= w.end_min; t += step) {
+        if (d * 1440 + t < earliest || t < fromMin || t + total > untilMin) continue;
+        starts.set(t, Math.max(starts.get(t) || 0, w.capacity));
+      }
+    }
+    if (!starts.size) continue;
+    const load = dayLoad(busy, date);
+    for (const [start, capacity] of [...starts].sort(([a], [b]) => a - b)) {
+      if (load.subarray(start, start + total).some((units) => units >= capacity)) continue;
+      const candidate = makeOffer(service, bundle, pct, date, weekday, start, capacity);
+      if (!acceptSlot(candidate)) continue;
+      offers.push(candidate);
+      if (!dateOnly || offers.length >= maxOffers) break;
+    }
+  }
+
+  if (!offers.length) return waitlist(REASON.NO_FREE_SLOT, { required_added_min: required, bundle });
+  return { status: STATUS.UPGRADE_REDIRECT, reason: null, required_added_min: required, bundle, offers };
+}
+
+/** The offer with this key in a computeOffers() result, or null. */
+function findOffer(result, key) {
+  if (!result || !Array.isArray(result.offers)) return null;
+  return result.offers.find((o) => o.key === key) || null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Self-test: the forbidden path must be refused                       */
+/* ------------------------------------------------------------------ */
+
+function selfTest() {
+  const checks = [];
+  const check = (name, pass) => checks.push({ name, pass: Boolean(pass) });
+
+  const service = { id: 1, name: 'Cut & finish', duration_min: 45, price_cents: 4000, active: 1 };
+  const upgrades = [
+    { id: 1, name: 'Scalp massage', added_min: 10, active: 1, service_id: null },
+    { id: 2, name: 'Deep conditioning', added_min: 15, active: 1, service_id: null },
+  ];
+  const windows = [{ id: 1, weekday: 2, start_min: 780, end_min: 960, capacity: 1 }];
+  const now = { date: '2026-01-05', min: 540 }; // a Monday, 09:00
+
+  const r = computeOffers({ service, upgrades, windows, busy: [], now });
+  check('offer produced', r.status === STATUS.UPGRADE_REDIRECT && r.offers.length > 0);
+  check('price equals standard price', r.offers.every((o) => o.price_cents === 4000 && o.standard_price_cents === 4000));
+  check('uplift at least 30%', r.offers.every((o) => o.added_min * 100 >= o.base_min * MIN_UPLIFT_PCT));
+
+  let refused = false;
+  try {
+    assertNoDiscount({ ...r.offers[0], price_cents: 3600 }, service);
+  } catch (e) {
+    refused = e.message === DISCOUNT_VIOLATION;
+  }
+  check('forbidden path refused: discount', refused);
+
+  let refusedUplift = false;
+  try {
+    assertMinUplift({ base_min: 45, added_min: 0, total_min: 45, uplift_pct: 30 });
+  } catch (e) {
+    refusedUplift = e.message.startsWith('INVARIANT VIOLATION: uplift');
+  }
+  check('forbidden path refused: no uplift', refusedUplift);
+
+  const full = computeOffers({
+    service,
+    upgrades,
+    windows,
+    busy: Array.from({ length: 14 }, (_, i) => ({ slot_date: addDays(now.date, i), start_min: 0, end_min: 1440 })),
+    now,
+  });
+  check('full calendar falls back to waitlist', full.status === STATUS.WAITLIST_ONLY && full.reason === REASON.NO_FREE_SLOT);
+
+  return { engine: ENGINE.name, version: ENGINE.version, ok: checks.every((c) => c.pass), checks };
+}
+return { ENGINE, MIN_UPLIFT_PCT, DISCOUNT_VIOLATION, STATUS, REASON, DEFAULTS, addDays, isoWeekday, effectiveUpliftPct, requiredAddedMin, assertNoDiscount, assertMinUplift, assertOffer, selectBundle, coversService, serviceFit, offerKey, computeOffers, findOffer, selfTest };
+})();
+
+// engines/relay/engine.js
+const __m1 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+// One-hop, same-service routing. Approval and live inventory are checked by
+// the application. No exchange rates or approximate name matching.
+const ENGINE = Object.freeze({ name: 'relay', version: '0.3.0', status: 'pilot' });
+
+function sameTerms(a, serviceA, b, serviceB) {
+  return Boolean(a && b && a.id !== b.id && a.currency === b.currency && a.timezone === b.timezone &&
+    serviceA?.active && serviceB?.active && serviceA.price_cents === serviceB.price_cents &&
+    serviceA.duration_min === serviceB.duration_min);
+}
+
+function partnerTerms(a, x, b, y) {
+  return Boolean(a && b && a.id !== b.id && a.currency === b.currency && a.timezone === b.timezone &&
+    x?.active && y?.active && y.price_cents > 0 && y.price_cents <= x.price_cents && y.duration_min >= x.duration_min);
+}
+
+function compatible(a, serviceA, b, serviceB, pair = null) {
+  const named = pair
+    ? pair.source_id === a?.id && pair.target_id === b?.id &&
+      pair.source_service === serviceA?.id && pair.target_service === serviceB?.id &&
+      pair.service_name === serviceA?.name && (pair.target_service_name ?? pair.service_name) === serviceB?.name &&
+      pair.base_min === serviceA?.duration_min && pair.price_cents === serviceA?.price_cents &&
+      pair.currency === a?.currency && pair.timezone === a?.timezone
+    : serviceA?.name === serviceB?.name;
+  if (pair?.channel === 'nexus') {
+    return named && partnerTerms(a, serviceA, b, serviceB) && pair.target_min === serviceB.duration_min &&
+      pair.target_cents === serviceB.price_cents && Number.isInteger(pair.fee_percent) &&
+      pair.fee_percent >= 1 && pair.fee_percent <= 25;
+  }
+  return named && sameTerms(a, serviceA, b, serviceB);
+}
+
+function byTime(a, b) {
+  return a.offer.slot_date.localeCompare(b.offer.slot_date) ||
+    a.offer.start_min - b.offer.start_min || a.route.id - b.route.id;
+}
+return { ENGINE, sameTerms, partnerTerms, compatible, byTime };
+})();
+
+// engines/nexus/engine.js
+const __m2 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { byTime } = __m1;
+
+const ENGINE = Object.freeze({ name: 'nexus', version: '0.2.0', status: 'pilot' });
+
+// Symmetric prior equivalent to two completions and two failures.
+// One observation should not dominate routing. No bidding or paid override.
+function reliability(completed, missed) {
+  if (![completed, missed].every((n) => Number.isSafeInteger(n) && n >= 0)) {
+    throw new TypeError('Invalid outcome count');
+  }
+  return (completed + 2) / (completed + missed + 4);
+}
+
+function rankAlternatives(options) {
+  return options.slice().sort((a, b) => {
+    if (a.route.channel !== b.route.channel) return a.route.channel === 'relay' ? -1 : 1;
+    if (a.route.channel === 'nexus') {
+      const delta = reliability(b.completed, b.missed) - reliability(a.completed, a.missed);
+      if (delta) return delta;
+    }
+    return byTime(a, b);
+  });
+}
+
+// Agreed fee, rounded once in the currency's supported units.
+function referralFee(cents, percent, currency) {
+  const unit = ['ISK', 'JPY'].includes(currency) ? 100 : 1;
+  if (!Number.isInteger(percent) || percent < 1 || percent > 25) return 0;
+  return Math.round(cents * percent / (100 * unit)) * unit;
+}
+return { ENGINE, reliability, rankAlternatives, referralFee };
+})();
+
+// demo/model.js
+const __m3 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+// Monetary inputs and output in cents. Expected additional visits may be fractional.
+function contribution({ n, share, price, base, extra, fixed, lost = 0, fee = 0 }) {
+  if (![price, base, extra, fixed, lost, n, fee].every(value => Number.isSafeInteger(value) && value >= 0) ||
+      !n || !Number.isFinite(share) || share < 0 || share > 100) throw new RangeError('Invalid scenario');
+  const margin = price - base;
+  const expense = n * (extra + fee) + fixed + lost;
+  const estimated = Math.round(n * share * margin / 100) || 0;
+  const threshold = expense === 0 ? 0 : margin > 0 ? expense / (n * margin) : null;
+  const minimum = expense === 0 ? 0 : margin > 0 ? Math.ceil(expense / margin) : null;
+  return { estimated, net: estimated - expense, threshold, minimum, serviceValue: n * price, margin };
+}
+return { contribution };
+})();
+
+// demo/client.js
+const __m4 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { computeOffers } = __m0;
+const { rankAlternatives, reliability, referralFee } = __m2;
+const { compatible } = __m1;
+const { contribution } = __m3;
+
+const byId = id => document.getElementById(id);
+const money = cents => new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(cents / 100);
+const time = min => String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0');
+const interval = o => time(o.start_min) + '–' + time(o.end_min);
+const score = b => Math.round(100 * reliability(b.completed, b.missed));
+const catalog = [
+  { id: 1, active: 1, name: 'Cut & finish', price_cents: 4000, duration_min: 45, base: 14, extra: 5 },
+  { id: 2, active: 1, name: 'Colour refresh', price_cents: 8500, duration_min: 90, base: 35, extra: 12 },
+];
+const lengths = [60, 120, 90, 120];
+let service = catalog[0];
+const data = [
+  ['reflow', 'Studio Lumen · Central', '12 Market Street', 900, 'Deep conditioning', 15, 0, 0],
+  ['relay', 'Studio Lumen · East', '9 Willow Court', 810, 'Scalp treatment', 20, 0, 0],
+  ['nexus', 'Linden House', '2 Linden Walk', 840, 'Botanical mask', 15, 7, 1],
+  ['nexus', 'Atelier Vale', '26 Vale Road', 660, 'Gloss treatment', 20, 6, 1],
+];
+const shops = data.map(([channel, name, address, start, extra, minutes, completed, missed], id) => ({
+  route: { channel, id }, name, address, start, extra, minutes, completed, missed, id, timezone: 'Europe/Berlin', currency: 'EUR',
+}));
+const date = '2027-03-09';
+let scenario = byId('demo').dataset.start === 'partners' ? 2 : 0;
+let centralOpened = false, active = null, waiting = false, log = [], current = 'client';
+
+let access = 'invite', spent = false, collision = false;
+const policy = {
+  invite: 'The requested time is busy. This private link allows one request within 24 hours, for the same contact.',
+  public: 'The public page offers the waitlist only. The salon has not issued a private invitation.',
+  free: 'Saturday at 11:00 is available. Book at the regular price in the main calendar.',
+  repeat: 'Another invitation is blocked. This contact used one at this salon 28 days ago. The limit is one in 30 days.',
+  expired: 'This invitation has expired. The client can contact the front desk or join the waitlist.',
+};
+
+function options() {
+  if (access !== 'invite' || (spent && !waiting)) return [];
+  const choices = [];
+  const blocked = log.filter(x => ['Completed', 'No-show'].includes(x.result));
+  for (const b of shops) {
+    const availableHere = (b.id === 0 && centralOpened) || (scenario < 3 && b.id >= scenario);
+    if (!availableHere || (b.id && !compatible(shops[0], service, b, service))) continue;
+    const busy = blocked.filter(x => x.id === b.id).map(x => x.offer);
+    if (active?.id === b.id) busy.push(active.offer);
+    const start = centralOpened && !b.id ? 600 : b.start;
+    const length = centralOpened && !b.id ? 120 : lengths[b.id];
+    const upgrades = [
+      { id: 1, name: b.extra, added_min: b.minutes, service_id: 1, stackable: 0 },
+      { id: 2, name: 'Hair mask & extended styling', added_min: 30, service_id: 2, stackable: 0 },
+    ];
+    const result = computeOffers({
+      now: { date, min: 480 }, dateOnly: date, service, busy,
+      windows: [{ weekday: 2, start_min: start, end_min: start + length, capacity: 1 }],
+      upgrades, horizonDays: 1, untilMin: Number(byId('until').value),
+    });
+    const o = result.offers[0];
+    if (o) choices.push({ ...b, offer: o, extra: o.upgrades[0].name, minutes: o.added_min });
+  }
+  return [...choices.filter(c => !c.id), ...rankAlternatives(choices.filter(c => c.id))];
+}
+
+function renderOffers() {
+  const rows = options();
+  for (const id of ['service', 'scenario', 'until', 'access']) byId(id).disabled = Boolean(active || waiting || spent);
+  byId('access').value = access;
+  byId('policy').className = 'eligibility' + (access === 'invite' && !spent ? '' : ' closed');
+  byId('policy').textContent = spent ? 'Invitation used. It cannot reserve a second appointment.' : policy[access];
+  byId('ct').innerHTML = access === 'free' ? 'Saturday is free. <br><em>Book as usual.</em>' :
+    access === 'invite' ? 'Saturday is full. <br><em>Try Tuesday.</em>' : 'Can this client <em>get extra care?</em>';
+  byId('servicePrice').textContent = service.duration_min + ' min standard · ' + money(service.price_cents) + ' · At least 30% extra time';
+  byId('modelService').textContent = service.name + ' · ' + money(service.price_cents) + ' / visit';
+  const timing = byId('until').value === '1440' ? '' : ' Finish by ' + time(Number(byId('until').value)) + '.';
+  const reason = service.id === 2 && scenario === 0 && !centralOpened ?
+    'Colour needs 120 min with care. Central has 60 min and Linden has 90 min.' : 'Only visits that fit in full are shown.';
+  byId('explain').textContent = reason + timing;
+  byId('scenario').value = centralOpened ? 'reopened' : String(scenario);
+  byId('qty').textContent = rows.length + ' ' + (rows.length === 1 ? 'location' : 'locations');
+  if (access !== 'invite' || (spent && !waiting)) {
+    const name = access === 'free' ? 'Regular appointment' : spent ? 'Invitation used' : 'Waitlist only';
+    byId('qty').textContent = name;
+    byId('explain').textContent = '';
+    byId('offers').innerHTML = `<article class="box"><h2>${name}</h2>
+      <p>${service.name} · ${service.duration_min} min · ${money(service.price_cents)}</p>
+      <p class="pad">${active ? 'Your existing request is at the receiving salon.' : spent ? 'A new customer needs a separate calendar check.' : policy[access]}</p>
+      <div class="actions">${active ? '<button data-go="desk">Open front desk</button>' :
+        '<button class="primary" data-act="fresh">Try another client</button>'}</div></article>`;
+    return;
+  }
+  const status = active ? '<p>One request is active in this walkthrough. <button data-go="desk">Open front desk</button></p>' :
+    waiting ? '<p>On the Central waitlist. Select a Central offer to leave the list or withdraw at the front desk.</p>' : '';
+  const cards = rows.map(b => {
+    const o = b.offer, pct = Math.floor(o.added_min * 100 / o.base_min);
+    return `<article class="offer">
+      <div class="flex"><span class="chip ${b.route.channel}">${b.route.channel}</span>
+        <span class="small">${b.id > 1 ? 'Priority ' + score(b) + '/100' : b.id ? 'Sister location' : 'Your salon'}</span></div>
+      <h2>${b.name}</h2><p class="small muted">${b.address}</p>
+      <div class="flex pad"><b>${interval(o)}</b><span class="price">${money(o.price_cents)}</span></div>
+      <progress class="bar" aria-hidden="true" value="${o.base_min}" max="${o.total_min}"></progress>
+      <div class="flex small"><span>${o.total_min} min total</span><span class="bonus">+${pct}% time</span></div>
+      <p class="pad">${o.service_name} + ${b.extra} (${o.added_min} min)</p>
+      <p class="small muted">${b.id ? 'Only this location receives your details.' : 'The salon confirms your request.'}</p>
+      ${b.id > 1 ? '<p class="small muted">The partner pays Central a referral fee after completion. No client surcharge.</p>' : ''}
+      <div class="actions"><button class="primary" data-choose="${b.id}" ${active || (waiting && b.id) ? 'disabled' : ''}>Request this time →</button></div>
+    </article>`;
+  }).join('');
+  const canJoin = !active && !waiting;
+  const waitlist = canJoin ? `<article class="box"><span class="chip">Waitlist</span>
+    <h2>${rows.length ? 'Prefer to wait for Central?' : 'No upgraded time fits.'}</h2>
+    <p>Stay with Central. No appointment is held. Review the price and time when a place opens.</p>
+    <div class="actions"><button class="primary" data-act="join">Join the waitlist</button></div></article>` : '';
+  byId('offers').innerHTML = status + cards + waitlist;
+}
+
+function metric(name, value) { return `<div class="numbers"><span>${name}</span><b>${value}</b></div>`; }
+function renderDesk() {
+  const done = log.filter(x => x.result === 'Completed');
+  const value = done.reduce((s, x) => s + x.offer.price_cents, 0);
+  const fees = done.reduce((sum, b) => sum + (b.id > 1 ? referralFee(b.offer.price_cents, 5, 'EUR') : 0), 0);
+  const attended = done.reduce((s, x) => s + x.offer.total_min, 0);
+  let task = '';
+  if (active) {
+    const o = active.offer;
+    task = `<div class="box"><span class="chip ${active.route.channel}">${active.route.channel}</span>
+      <h2>${active.name}</h2><p>${interval(o)} · ${money(o.price_cents)} · ${o.total_min} min</p>
+      <p class="small muted">${o.service_name} + ${active.extra}${active.recovered ? ' · From waitlist' : ''}</p>
+      ${active.id > 1 ? `<p class="pad">5% · ${money(referralFee(o.price_cents, 5, 'EUR'))} due to Central only if completed.</p>` : ''}
+      <p class="pad">${active.confirmed ? 'Time blocked in the connected calendar. Only the reference and times are recorded.' :
+        collision ? '<span class="warning">This time just filled in the main calendar. Confirmation blocked.</span>' : 'Connected calendar checked. The full interval is free.'}</p>
+      ${!active.confirmed ? `<button data-act="conflict">${collision ? 'Simulate release' : 'Simulate a calendar conflict'}</button>` : ''}
+      ${active.confirmed ?
+        '<div class="actions"><button data-act="Salon canceled">Salon cancels before start</button></div><p class="pad">Simulate the end of this visit.</p><div class="actions"><button class="primary" data-act="Completed">Mark completed</button><button data-act="No-show">No-show</button></div>' :
+        '<p class="pad">Check the main calendar, the professional and the equipment for this entire visit before confirming.</p><div class="actions"><button class="primary" data-act="confirm" ' + (collision ? 'disabled' : '') + '>Confirm</button><button data-act="Declined">Decline</button><button data-act="Expired">Let hold expire</button></div>'}
+      <div class="actions"><button data-act="Client canceled">Client cancels</button></div></div>`;
+  } else if (waiting) {
+    const used = log.some(x => x.id === 0 && ['Completed', 'No-show'].includes(x.result));
+    task = `<div class="box"><span class="chip">Central</span><h2>Waiting for a chair</h2>
+      <p>${used ? 'Central has used its sample slot. Reset the demo to start again.' : 'Simulate an opening at Central, then select the time as the client.'}</p>
+      <div class="actions">${used ? '' : '<button data-act="open" class="primary">Open a chair</button>'}<button data-act="withdraw">Withdraw</button></div></div>`;
+  } else {
+    task = '<button class="primary" data-go="client">Start another client →</button>';
+  }
+  const heading = active ? (active.confirmed ? 'Visit confirmed.' : 'Decision needed.') : waiting ? 'On the waitlist.' : log.length ? log[log.length - 1].result + '.' : 'No open request.';
+  byId('desk').innerHTML = `<div class="split"><div><span class="label">Receiving salon</span><h1 id="dt">${heading}</h1>
+    ${task}
+    ${log.length ? `<ul class="history">${log.slice(-5).reverse().map(x => `<li><b>${x.result}</b> · ${x.offer.service_name} · ${x.name}</li>`).join('')}</ul>` : ''}
+    </div><div class="note"><span class="label">Demo session · All locations</span><h2>Completed service value</h2>
+      <p class="figure">${money(value)}</p>
+      ${metric('Completed visits', done.length)}
+      ${metric('Value per completed hour', attended ? money(Math.round(60 * value / attended)) : '—')}
+      ${metric('Extra minutes delivered', done.reduce((s, x) => s + x.minutes, 0))}
+      ${metric('Completed from waitlist', done.filter(x => x.recovered).length)}
+      ${metric('Partner fees due to Central', money(fees))}
+      ${metric('Discount given', money(0))}
+      <p class="pad small muted">Only completions count. A 5% referral fee is shown for partner visits. The salons settle directly. In the app, each owner sees their own salon’s value.</p>
+      <div class="actions"><button data-go="value">Test the economics →</button></div>
+    </div></div>`;
+}
+function calc() {
+  const share = byId('share').valueAsNumber;
+  byId('percent').textContent = share + '%';
+  const fields = ['visits', 'base', 'extra', 'fixed', 'lost', 'fee'].map(byId);
+  if (fields.some(el => !el.validity.valid || !Number.isFinite(el.valueAsNumber))) {
+    byId('calc').textContent = 'Enter valid amounts and at least one completed visit.';
+    return;
+  }
+  const [n, base, extra, fixed, lost] = fields.map((el, i) => Math.round(el.valueAsNumber * (i ? 100 : 1)));
+  const fee = referralFee(service.price_cents, byId('fee').valueAsNumber, 'EUR');
+  const { net, estimated, threshold, minimum: visitsNeeded, serviceValue, margin } = contribution({
+    n, share, price: service.price_cents, base, extra, fixed, lost, fee,
+  });
+  let minimum = 'No positive margin';
+  if (threshold !== null) {
+    minimum = threshold > 1 ? 'Over 100% at this visit volume' : Math.ceil(threshold * 1000 - 1e-10) / 10 + '%';
+  }
+  byId('calc').innerHTML = `<span class="label">Modeled contribution change</span>
+    <p class="figure">${money(net)}</p>
+    ${metric('Completed service value', money(serviceValue))}
+    ${metric('Additional visits assumed', String(Number((n * share / 100).toFixed(2))))}
+    ${metric('Contribution from additional visits', money(estimated))}
+    ${metric('Upgrade cost across all visits', money(n * extra))}
+    ${metric('Referral fees on completed visits', money(n * fee))}
+    ${metric('Margin displaced', money(lost))}
+    ${metric('Fixed cost', money(fixed))}
+    ${metric('Break-even share', minimum)}
+    ${visitsNeeded !== null && visitsNeeded <= n ? metric('Additional visits to break even', visitsNeeded + ' of ' + n) : ''}
+    <p class="small muted pad">${margin <= 0 ? 'There is no positive margin on an additional service.' :
+      net < 0 ? 'This scenario loses money.' : net === 0 ? 'This scenario breaks even.' : 'Positive only under these assumptions.'} No measured lift or payments.</p>`;
+}
+
+function show(tab, move = true) {
+  current = tab;
+  renderOffers();
+  renderDesk();
+  calc();
+  document.querySelectorAll('[data-tab]').forEach(btn => {
+    const selected = btn.dataset.tab === tab;
+    btn.setAttribute('aria-pressed', String(selected));
+    byId(btn.dataset.tab).hidden = !selected;
+    btn.classList.toggle('dot', Boolean(btn.dataset.tab === 'desk' && (active || waiting)));
+  });
+  if (move) {
+    const heading = byId(tab).querySelector('h1');
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+}
+
+byId('demo').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || b.disabled) return;
+  const { tab, go, choose, act } = b.dataset;
+  if (b.id === 'reset') {
+    location.reload();
+    return;
+  }
+  if (act === 'fresh' || (go === 'client' && spent && !waiting && !active)) {
+    access = 'invite';
+    spent = false;
+    collision = false;
+    return show('client');
+  }
+  if (act === 'conflict' && active && !active.confirmed) {
+    collision = !collision;
+    return show('desk', false);
+  }
+  if (tab || go) return show(tab || go);
+  if (choose !== undefined) {
+    const option = options().find(a => a.id === Number(choose));
+    if (!option || active || (waiting && option.id)) return;
+    active = { ...option, recovered: waiting, confirmed: false };
+    collision = false;
+    spent = true;
+    waiting = false;
+  } else if (act === 'join' && !spent && access === 'invite') {
+    waiting = true;
+    spent = true;
+  }
+  else if (act === 'withdraw') waiting = false;
+  else if (act === 'open') {
+    centralOpened = true;
+    return show('client');
+  } else if (act === 'confirm') {
+    if (collision || !active) return;
+    active.confirmed = true;
+  }
+  else if (active) {
+    if (['Completed', 'No-show', 'Salon canceled'].includes(act) && !active.confirmed) return;
+    if (active.id > 1) {
+      if (act === 'Completed') shops[active.id].completed++;
+      if (act === 'Expired' || act === 'Declined' || act === 'Salon canceled') shops[active.id].missed++;
+    }
+    log.push({ ...active, result: act });
+    active = null;
+  }
+  show('desk');
+});
+byId('access').addEventListener('change', e => {
+  access = e.target.value;
+  show('client', false);
+});
+byId('scenario').addEventListener('change', e => {
+  scenario = Number(e.target.value);
+  centralOpened = false;
+  renderOffers();
+  byId('announce').textContent = byId('qty').textContent;
+});
+byId('until').addEventListener('change', () => show('client', false));
+byId('service').addEventListener('change', () => {
+  service = catalog.find(item => item.id === Number(byId('service').value));
+  byId('base').value = service.base;
+  byId('extra').value = service.extra;
+  byId('fixed').value = 60;
+  byId('lost').value = 0;
+  show('client', false);
+});
+byId('value').addEventListener('input', calc);
+show(current, false);
+return {  };
+})();
+</script>
+</body></html>

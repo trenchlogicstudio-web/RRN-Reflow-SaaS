@@ -1,4 +1,7 @@
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+import { contactKey, serviceTerms } from '../src/recovery.js';
+import { randomToken, sha256Hex } from '../src/crypto.js';
+import { getService, salonById } from '../src/repo.js';
 // Test harness: the real app on an in-memory database, a clock the tests can
 // move, and a tiny cookie-keeping browser.
 
@@ -28,7 +31,40 @@ export function makeApp({ env = {}, start = '2026-11-02T08:00:00Z', fetchImpl } 
 
 /** Email captured instead of sent: makeApp({ env: mailEnv() }) and read env.MAIL_SINK. */
 export function mailEnv(extra = {}) {
-  return { MAIL_PROVIDER: 'memory', MAIL_SINK: [], MAIL_FROM: 'Reflow <requests@reflow.example>', ...extra };
+  return { MAIL_PROVIDER: 'memory', MAIL_SINK: [], MAIL_FROM: 'RRN <requests@rrn.example>', ...extra };
+}
+
+// Isolate the offer/quote regression suites from the separate eligibility
+// tests. Simulate a different upstream enquiry for each request. No app
+// switch, demo flag or special token is available to a deployed client.
+const fixtures = new WeakMap();
+
+export function makeInvitedApp(options) {
+  const test = makeApp(options);
+  fixtures.set(test.app, test);
+  return test;
+}
+
+async function seedEnquiry(t, path, form) {
+  const uri = new URL(path, ORIGIN);
+  if (!/^\/s\/[^/]+\/(offers|request|waitlist)$/.test(uri.pathname)) return null;
+  const via = form?.via || uri.searchParams.get('via');
+  let service = Number(form?.service || uri.searchParams.get('service'));
+  if (!Number.isSafeInteger(service) || service <= 0) return null;
+  if (via) service = await t.db.prepare('SELECT source_service FROM routes WHERE id = ?').bind(via).first('source_service');
+  if (!service) return null;
+  const salonId = await t.db.prepare('SELECT salon_id FROM services WHERE id = ?').bind(service).first('salon_id');
+  if (!salonId) return null;
+  const salon = await salonById(t.db, salonId);
+  const item = await getService(t.db, salonId, service);
+  const token = randomToken(32);
+  const c = { db: t.db, config: t.app.config };
+  const contact = await contactKey(c, form?.contact || 'pending@example.org').catch(() => 'invalid');
+  await t.db.prepare(`INSERT INTO rescue_passes(digest,salon_id,service_id,terms,contact_key,issued_at,
+    requested_date,requested_start,proof,expires_at) VALUES(?,?,?,?,?,?,?,600,'fixture',?)`)
+    .bind(await sha256Hex(token), salonId, service, serviceTerms(salon, item), contact, t.now.toISOString(),
+      new Date(+t.now + 40 * 86400000).toISOString().slice(0, 10), new Date(+t.now + 86400000).toISOString()).run();
+  return token;
 }
 
 export const BROWSER_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
@@ -61,6 +97,10 @@ export class Browser {
 
   async send(method, path, { form = null, headers = {}, sameOrigin = true } = {}) {
     const h = new Headers(headers);
+    if (fixtures.has(this.app)) {
+      const token = await seedEnquiry(fixtures.get(this.app), path, form);
+      if (token) this.cookies.set(this.origin.startsWith('https:') ? '__Host-rrn_visit' : 'rrn_visit', token);
+    }
     if (this.cookies.size) h.set('cookie', this.cookieHeader());
     if (this.userAgent && !h.has('user-agent')) h.set('user-agent', this.userAgent);
     if (this.language && !h.has('accept-language')) h.set('accept-language', this.language);

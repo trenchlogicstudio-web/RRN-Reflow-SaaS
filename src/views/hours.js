@@ -2,7 +2,7 @@
 // Quiet hours: a weekly picture and the list behind it.
 
 import { html, raw } from '../html.js';
-import { appPage, errorFor, invalid, formErrors, checked } from './layout.js';
+import { appPage, errorFor, invalid, formErrors, checked, selected } from './layout.js';
 import { flash } from './dashboard.js';
 
 function escapeText(s) {
@@ -40,13 +40,13 @@ function weekChart(c, windows) {
   return raw(`<svg class="week" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeText(t('Weekly view of your quiet hours'))}">${parts.join('')}</svg>`);
 }
 
-export function hoursView(c, { windows, values = {}, errors = {}, flashCode = '', banners = [] }) {
+export function hoursView(c, { windows, services, values = {}, errors = {}, flashCode = '', banners = [] }) {
   const t = c.t;
   const days = values.days || [];
   const body = html`
 <div class="page-head"><div>
   <h1>${t('Quiet hours')}</h1>
-  <p class="muted">${t('The times you usually have free chairs. Offers are placed only inside these hours, and never more at once than the chairs you list.')}</p>
+  <p class="muted">${t('Count only staffed places with the right equipment. Overlapping windows share capacity.')}</p>
 </div></div>
 ${flash(c, flashCode)}
 ${weekChart(c, windows)}
@@ -54,6 +54,11 @@ ${weekChart(c, windows)}
   <h2 id="add-hours-h">${t('Add quiet hours')}</h2>
   ${formErrors(c, errors)}
   <form method="post" action="/app/hours" novalidate>
+    <div class="field"><label for="service">${t('Service')}</label>
+      <select id="service" name="service"><option value="all">${t('All services')}</option>
+        ${services.map(s => html`<option value="${s.id}"${selected(String(s.id) === values.service)}>${s.name}</option>`)}
+      </select>${errorFor(errors, 'service')}
+    </div>
     <fieldset class="days">
       <legend>${t('Days')}</legend>
       ${[1, 2, 3, 4, 5, 6, 7].map((d) => html`<label><input type="checkbox" name="day" value="${d}"${checked(days.includes(String(d)))}> ${t.weekday(d)}</label>`)}
@@ -86,7 +91,8 @@ ${
   <thead><tr><th scope="col">${t('Day')}</th><th scope="col">${t('Hours')}</th><th scope="col">${t('Chairs')}</th><th scope="col"><span class="visually-hidden">${t('Remove')}</span></th></tr></thead>
   <tbody>${windows.map(
     (w) => html`<tr>
-    <td><span class="day-long">${t.weekday(w.weekday)}</span><span class="day-short">${t.weekdayShort(w.weekday)}</span></td>
+    <td><span class="day-long">${t.weekday(w.weekday)}</span><span class="day-short">${t.weekdayShort(w.weekday)}</span><br>
+      <span class="small muted">${w.service_id ? services.find(s => s.id === w.service_id)?.name : t('All services')}</span></td>
     <td class="num nowrap">${t.timeRange(w.start_min, w.end_min)}</td>
     <td class="num">${w.capacity}</td>
     <td><form method="post" action="/app/hours/${w.id}/delete"><button class="btn btn-link btn-small" type="submit">${t('Remove')}</button></form></td>

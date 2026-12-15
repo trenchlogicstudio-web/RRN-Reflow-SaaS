@@ -5,24 +5,29 @@ import { html, raw } from '../html.js';
 import { appPage, errorFor, invalid, formErrors, selected, checked } from './layout.js';
 import { flash } from './dashboard.js';
 import { centsToInput } from '../money.js';
-import { selectBundle, requiredAddedMin, MIN_UPLIFT_PCT } from '../../engines/reflow/engine.js';
+import { serviceFit, requiredAddedMin } from '../../engines/reflow/engine.js';
 import { TEMPLATES, DEFAULT_HOURS } from '../templates.js';
 
 /* -------------------------------- services -------------------------------- */
 
-function readiness(c, service, upgrades, salon) {
+function readiness(c, service, upgrades, windows, salon) {
   const t = c.t;
   if (!service.active) return html`<span class="readiness muted">${t('Hidden from clients.')}</span>`;
-  const bundle = selectBundle(service, upgrades, salon.min_uplift_pct);
+  const { bundle, fits, total } = serviceFit(service, upgrades, windows, salon.min_uplift_pct);
   if (!bundle) {
     const need = requiredAddedMin(service.duration_min, salon.min_uplift_pct);
     return html`<span class="readiness bad">${t('Not offered yet: needs upgrades worth at least {n} extra minutes.', { n: need })} <a href="/app/upgrades">${t('Add upgrades')}</a></span>`;
   }
-  return html`<span class="readiness ok">${t('Offered as {what}: {total} instead of {base}.', {
+  const rate = min => t.money(Math.round(service.price_cents * 60 / min), salon.currency);
+  const terms = {
     what: [service.name, ...bundle.items.map((u) => u.name)].join(' + '),
-    total: t.duration(service.duration_min + bundle.added_min),
+    total: t.duration(total),
     base: t.duration(service.duration_min),
-  })}</span>`;
+  };
+  return html`<span class="readiness ${fits ? 'ok' : 'bad'}">${fits
+    ? t('Offered as {what}: {total} instead of {base}.', terms)
+    : html`${terms.what} · ${terms.total} · <a href="/app/hours">${t('No matching window of {total}.', terms)}</a>`}</span>
+    <p class="small muted">${t('Listed value per hour')} · ${rate(service.duration_min)} → ${rate(total)}</p>`;
 }
 
 function serviceFields(c, prefix, v, errors, currency) {
@@ -46,7 +51,7 @@ function serviceFields(c, prefix, v, errors, currency) {
   </div>`;
 }
 
-export function servicesView(c, { services, upgrades, values = {}, errors = {}, editId = null, flashCode = '', banners = [] }) {
+export function servicesView(c, { services, upgrades, windows, values = {}, errors = {}, editId = null, flashCode = '', banners = [] }) {
   const t = c.t;
   const salon = c.user.salon;
   const body = html`
@@ -77,7 +82,7 @@ ${
         <span class="item-title">${s.name}</span>
         <span class="num">${t.duration(s.duration_min)}, ${t.money(s.price_cents, salon.currency)}</span>
       </div>
-      ${readiness(c, s, upgrades, salon)}
+      ${readiness(c, s, upgrades, windows, salon)}
       <details${editing ? raw(' open') : ''}>
         <summary>${t('Edit')}</summary>
         ${editing ? formErrors(c, errors) : ''}
@@ -118,12 +123,14 @@ function upgradeFields(c, prefix, v, errors, services) {
     <div class="field">
       <label for="${prefix}service">${t('Can be added to')}</label>
       <select id="${prefix}service" name="service"${invalid(errors, 'service')}>
-        <option value="all"${selected(!v.service || v.service === 'all')}>${t('All services')}</option>
+        <option value=""${selected(!v.service)}>${t('Choose a service from the list.')}</option>
+        <option value="all"${selected(v.service === 'all')}>${t('All services')}</option>
         ${services.map((s) => html`<option value="${s.id}"${selected(String(v.service) === String(s.id))}>${s.name}</option>`)}
       </select>
       ${errorFor(errors, 'service')}
     </div>
-  </div>`;
+  </div><label class="check"><input type="checkbox" name="stackable" value="on"${checked(v.stackable)}>
+    <span>${t('Can be combined with other checked upgrades.')}</span></label>`;
 }
 
 export function upgradesView(c, { upgrades, services, values = {}, errors = {}, editId = null, flashCode = '', banners = [] }) {
@@ -131,7 +138,7 @@ export function upgradesView(c, { upgrades, services, values = {}, errors = {}, 
   const body = html`
 <div class="page-head"><div>
   <h1>${t('Upgrades')}</h1>
-  <p class="muted">${t('Extra care you can give when a chair is free: a scalp massage, a treatment, a longer finish. Each offer combines the fewest upgrades needed to add at least {pct}% more time.', { pct: MIN_UPLIFT_PCT })}</p>
+  <p class="muted">${t('Choose care that adds at least {pct}% to the service. Only combine treatments that can be delivered together.', { pct: c.user.salon.min_uplift_pct })}</p>
 </div></div>
 ${flash(c, flashCode)}
 <section class="panel" aria-labelledby="add-upgrade-h">
@@ -147,13 +154,14 @@ ${
   upgrades.length
     ? html`<ul class="items">${upgrades.map((u) => {
         const editing = editId === u.id;
-        const v = editing ? values : { name: u.name, minutes: u.added_min, service: u.service_id ?? 'all' };
+        const v = editing ? values : { name: u.name, minutes: u.added_min, service: u.needs_review ? '' : u.service_id ?? 'all', stackable: u.stackable };
         return html`<li class="item${u.active ? '' : ' is-off'}" id="upgrade-${u.id}">
       <div class="item-head">
         <span class="item-title">${u.name}</span>
         <span class="num">+${t('{m} min', { m: u.added_min })}</span>
       </div>
-      <span class="muted">${u.service_id ? t('Only with {service}', { service: u.service_name || t('a removed service') }) : t('With any service')}${u.active ? '' : html`, ${t('switched off')}`}</span>
+      <span class="muted">${u.needs_review ? t('Review required. Edit and save the service before use.') : u.service_id ? t('Only with {service}', { service: u.service_name || t('a removed service') }) : t('With any service')}${u.active ? '' : html`, ${t('switched off')}`}
+        ${u.stackable ? t('Can be combined with other checked upgrades.') : ''}</span>
       <details${editing ? raw(' open') : ''}>
         <summary>${t('Edit')}</summary>
         ${editing ? formErrors(c, errors) : ''}
@@ -162,7 +170,7 @@ ${
           ${upgradeFields(c, `u${u.id}-`, v, editing ? errors : {}, services)}
           <div class="actions"><button class="btn btn-primary" type="submit">${t('Save changes')}</button></div>
         </form>
-        <form method="post" action="/app/upgrades/${u.id}" class="actions">
+        <form method="post" action="/app/upgrades/${u.id}" class="actions"${u.needs_review && !u.active ? raw(' hidden') : ''}>
           <input type="hidden" name="action" value="${u.active ? 'hide' : 'show'}">
           <button class="btn btn-outline btn-small" type="submit">${u.active ? t('Switch off') : t('Switch on')}</button>
         </form>
@@ -214,38 +222,34 @@ export function setupFormView(c, { template, values = null, errors = {}, banners
 ${formErrors(c, errors)}
 <form method="post" action="/app/setup" novalidate class="setup">
   <input type="hidden" name="template" value="${template.id}">
-  <section class="panel">
-    <h2>${t('Services')}</h2>
-    ${errorFor(errors, 'services')}
-    <section class="table-wrap" tabindex="0" aria-label="${t('Services')}"><table class="list setup-table">
-      <thead><tr><th scope="col">${t('Offer')}</th><th scope="col">${t('Name')}</th><th scope="col">${t('Minutes')}</th><th scope="col">${t('Price ({currency})', { currency: salon.currency })}</th></tr></thead>
-      <tbody>${v.services.map(
-        (s, i) => html`<tr>
-        <td><input type="checkbox" name="s${i}_on" value="on" aria-label="${t('Offer')}"${checked(s.on)}></td>
-        <td><input type="text" name="s${i}_name" maxlength="80" value="${s.name}" aria-label="${t('Name')}"${invalid(errors, `s${i}`)}></td>
-        <td><input type="number" name="s${i}_minutes" min="5" max="600" step="5" inputmode="numeric" value="${s.minutes}" aria-label="${t('Minutes')}"></td>
-        <td><input type="text" name="s${i}_price" inputmode="decimal" maxlength="12" value="${s.price}" aria-label="${t('Price ({currency})', { currency: salon.currency })}"${invalid(errors, `s${i}`)}>${errorFor(errors, `s${i}`)}</td>
-      </tr>`,
-      )}</tbody>
-    </table></section>
-  </section>
-  <section class="panel">
-    <h2>${t('Upgrades')}</h2>
-    <p class="muted small">${t('Extra care added to an offer so that it lasts at least {pct}% longer.', { pct: MIN_UPLIFT_PCT })}</p>
-    <section class="table-wrap" tabindex="0" aria-label="${t('Upgrades')}"><table class="list setup-table">
-      <thead><tr><th scope="col">${t('Offer')}</th><th scope="col">${t('Name')}</th><th scope="col">${t('Extra minutes')}</th></tr></thead>
-      <tbody>${v.upgrades.map(
-        (u, i) => html`<tr>
-        <td><input type="checkbox" name="u${i}_on" value="on" aria-label="${t('Offer')}"${checked(u.on)}></td>
-        <td><input type="text" name="u${i}_name" maxlength="80" value="${u.name}" aria-label="${t('Name')}"${invalid(errors, `u${i}`)}>${errorFor(errors, `u${i}`)}</td>
-        <td><input type="number" name="u${i}_minutes" min="5" max="240" step="5" inputmode="numeric" value="${u.minutes}" aria-label="${t('Extra minutes')}"></td>
-      </tr>`,
-      )}</tbody>
-    </table></section>
-  </section>
+  <input type="hidden" name="pairs" value="1">
+  ${errorFor(errors, 'services')}
+  <p class="small muted">${t('Each upgrade belongs only to the service above it. Untick a service to skip both.')}</p>
+  ${v.services.map((s, i) => {
+    const u = v.upgrades[i];
+    return html`<section class="panel care-pair">
+      <label class="check"><input type="checkbox" name="s${i}_on" value="on"${checked(s.on)}>
+        <strong>${t('Service')} ${i + 1}</strong></label>
+      <div class="care-fields">
+        <label>${t('Name')}<input type="text" name="s${i}_name" maxlength="80" value="${s.name}"${invalid(errors, `s${i}`)}></label>
+        <label>${t('Minutes')}<input type="number" name="s${i}_minutes" min="5" max="600" inputmode="numeric" value="${s.minutes}"></label>
+        <label>${t('Price ({currency})', { currency: salon.currency })}<input type="text" name="s${i}_price" inputmode="decimal" maxlength="12" value="${s.price}"${invalid(errors, `s${i}`)}></label>
+      </div>
+      ${errorFor(errors, `s${i}`)}
+      <div class="care-extra"><label class="check"><input type="checkbox" name="u${i}_on" value="on"${checked(u.on)}>
+        <strong>${t('Included')}</strong></label>
+        <div class="care-fields">
+          <label>${t('Name')}<input type="text" name="u${i}_name" maxlength="80" value="${u.name}"${invalid(errors, `u${i}`)}></label>
+          <label>${t('Extra minutes')}<input type="number" name="u${i}_minutes" min="5" max="240" inputmode="numeric" value="${u.minutes}"></label>
+          <output class="num" aria-live="polite" data-uplift="${salon.min_uplift_pct}" data-pair="${i}"></output>
+        </div>
+        ${errorFor(errors, `u${i}`)}
+      </div>
+    </section>`;
+  })}
   <section class="panel">
     <h2>${t('Quiet hours')}</h2>
-    <p class="muted small">${t('When do you usually have a free chair? You can add more times later.')}</p>
+    <p class="muted small">${t('Count only staffed places with the right equipment. Overlapping windows share capacity.')}</p>
     <fieldset class="days">
       <legend>${t('Days')}</legend>
       ${[1, 2, 3, 4, 5, 6, 7].map((d) => html`<label><input type="checkbox" name="day" value="${d}"${checked(v.days.includes(String(d)))}> ${t.weekday(d)}</label>`)}

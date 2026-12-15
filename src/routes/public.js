@@ -1,4 +1,7 @@
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+import { referralFee } from '../../engines/nexus/engine.js';
+import { calendarWindows } from '../calendar.js';
+import { denied, invitation, passGuard } from '../recovery.js';
 // Public pages: landing, a salon's request page, offers, the client's status page.
 
 import { HttpError, readForm, redirect, textResponse, jsonResponse } from '../http.js';
@@ -13,8 +16,10 @@ import { salonBySlug, salonById, listServices, getService, listUpgrades, listWin
 import { expireForSalon } from '../maintenance.js';
 import { hasAccess, ensureBillingTrial } from '../billing.js';
 import { bump, isBot } from '../stats.js';
-import { availabilityGuard, validSlotInstant } from '../availability.js';
-import { findQuotedOffer } from '../quote.js';
+import { availabilityGuard, validSlotInstant, holdDeadline } from '../availability.js';
+import { preferences } from '../views/search.js';
+import { inbound, alternatives, routeGuard } from '../network.js';
+import { findQuotedOffer, quoteOffers, termsGuard, menuTerms } from '../quote.js';
 import { notifyNewRequest } from '../notify.js';
 import { deliverDue } from '../mail.js';
 import { calendar } from '../ics.js';
@@ -22,7 +27,7 @@ import { computeOffers, assertOffer, DEFAULTS, selfTest, ENGINE } from '../../en
 import { SCHEMA_VERSION } from '../db/schema.js';
 import { landingView } from '../views/landing.js';
 import { withLang } from '../views/layout.js';
-import { salonView, offersView, waitlistView, statusView, privacyView, termsView, legalView } from '../views/public.js';
+import { salonView, offersView, waitlistView, receiptView, statusView, privacyView, termsView, legalView } from '../views/public.js';
 import { CSS, JS, FAVICON, ROBOTS, OG_PNG, TOUCH_ICON_PNG } from '../views/assets.js';
 import { page, toId, nowSec } from './util.js';
 
@@ -96,18 +101,35 @@ export function deliverSoon(c) {
 }
 
 /** The engine's answer for one service right now, from live salon data. */
-export async function offersFor(c, salon, service, excludeId = 0) {
+export async function offersFor(c, salon, service, { exclude = null, prefs = {}, route = null, source = null } = {}) {
   await expireForSalon(c.db, salon, c.now);
   const now = localNow(salon.timezone, c.now);
   const [upgrades, windows, busy] = await Promise.all([
     listUpgrades(c.db, salon.id),
     listWindows(c.db, salon.id),
-    busySlots(c.db, salon.id, now.date, addDays(now.date, DEFAULTS.horizonDays), excludeId),
+    busySlots(c.db, salon.id, now.date, addDays(now.date, DEFAULTS.horizonDays), exclude?.id || 0),
   ]);
-  const result = computeOffers({ service, upgrades, windows, busy, now, upliftPct: salon.min_uplift_pct, leadMin: salon.lead_min });
-  if (result.offers) result.offers = result.offers.filter((slot) => validSlotInstant(slot, salon.timezone));
-  if (result.status === 'upgrade_redirect' && !result.offers.length) result.status = 'waitlist';
-  return result;
+  const pass = c.visitPass;
+  if (pass?.salon_id === salon.id && pass.service_id === service.id) {
+    busy.push({ slot_date: pass.requested_date, start_min: pass.requested_start,
+      end_min: pass.requested_start + service.duration_min, units: 50 });
+  }
+  const eligible = await calendarWindows(c, salon, windows, busy, now.date, DEFAULTS.horizonDays, exclude);
+  const result = computeOffers({
+    service, upgrades, windows: eligible, busy, now,
+    upliftPct: Math.max(salon.min_uplift_pct, source?.min_uplift_pct || 30, exclude?.channel !== 'reflow' && exclude?.uplift_pct || 30),
+    leadMin: 0, dateOnly: prefs.dateOnly, fromMin: prefs.fromMin, untilMin: prefs.untilMin,
+    acceptSlot: slot => !(exclude?.slot_date === slot.slot_date && exclude.start_min === slot.start_min) &&
+      validSlotInstant(slot, salon.timezone, +c.now + Math.max(1, salon.lead_min * 60000)),
+  });
+  return quoteOffers(result, salon, route, exclude?.revision);
+}
+
+async function searchResult(c, salon, service, params, referral) {
+  const prefs = preferences(c, salon, params);
+  const slots = await offersFor(c, salon, service, { prefs, ...referral });
+  const peers = referral.route ? [] : await alternatives(c, salon, service, prefs, offersFor);
+  return { ...slots, prefs, peers, ...referral };
 }
 
 async function home(c) {
@@ -126,9 +148,40 @@ async function offersPage(c) {
   const service = await loadService(c, salon, c.url.searchParams.get('service'));
   if (!service) return redirect(c.link(`/s/${salon.slug}`));
   const locked = !hasAccess(salon, c.billing, c.now);
-  const result = locked ? null : await offersFor(c, salon, service);
+  if (locked && c.url.searchParams.has('via')) throw new HttpError(409, 'Connection unavailable.');
+  const params = c.url.searchParams;
+  const referral = await inbound(c, params.get('via'), salon, service);
+  const { route } = referral;
+  c.visitPass = await invitation(c, salon, service, route);
+  if (!salon.is_demo && !c.visitPass) {
+    if (route) throw denied();
+    return page(waitlistView(c, salon, service, { locked, voluntary: true,
+      message: c.t('This public page is for the waitlist. Extra care requires a private invitation.') }));
+  }
+  const result = locked ? null : await searchResult(c, salon, service, c.url.searchParams, referral);
+  if (c.url.searchParams.get('wait') === '1' && !result?.route) {
+    return page(waitlistView(c, salon, service, { locked, result: result || {}, voluntary: true }));
+  }
   count(c, salon, !locked && result.status === 'upgrade_redirect' ? 'offers' : 'noslot');
   return page(offersView(c, salon, service, result || {}, { locked }));
+}
+
+// A browser retry must not hold a second chair. Do not return a private
+// management token on a duplicate. Old clients may omit this form field.
+function submissionId(form) {
+  const id = form.get('submission');
+  if (id !== null && !/^[a-zA-Z0-9_-]{24}$/.test(id)) throw new HttpError(400, 'Choose a valid option.');
+  return id;
+}
+
+// The random form ID can acknowledge a previous submission, never reveal its private status link.
+async function earlierReceipt(c, salon, submission, kind, service) {
+  if (!submission) return null;
+  const row = await c.db.prepare('SELECT kind, service_id, recovered_at FROM requests WHERE salon_id = ? AND submission_id = ?')
+    .bind(salon.id, submission).first();
+  if (!row) return null;
+  if ((row.kind !== kind && !(kind === 'waitlist' && row.recovered_at)) || (row.service_id !== null && String(row.service_id) !== service)) throw new HttpError(409, 'Already changed');
+  return page(receiptView(c, salon));
 }
 
 function readClient(f) {
@@ -159,21 +212,33 @@ async function createRequest(c) {
   formLocale(c, form, salon);
   const f = new FormReader(form, c.t);
   if (f.raw('website')) throw new HttpError(400, 'This request could not be sent. Please contact the salon directly.');
+  const submission = submissionId(form);
+  const receipt = await earlierReceipt(c, salon, submission, 'offer', f.raw('service'));
+  if (receipt) return receipt;
   const service = await loadService(c, salon, f.raw('service'));
   if (!service) return redirect(c.link(`/s/${salon.slug}`));
   const values = { name: f.raw('name'), contact: f.raw('contact'), consent: f.checkbox('consent'), offer: f.raw('offer'), note: '' };
-  if (!hasAccess(salon, c.billing, c.now)) return page(waitlistView(c, salon, service, { values, locked: true }), 409);
+  if (!hasAccess(salon, c.billing, c.now)) {
+    if (form.has('via')) throw new HttpError(409, 'Connection unavailable.');
+    return page(waitlistView(c, salon, service, { values, locked: true }), 409);
+  }
 
   const client = readClient(f);
+  const referral = await inbound(c, form.get('via'), salon, service);
+  const { route } = referral;
+  c.visitPass = await invitation(c, salon, service, route);
+  if (!salon.is_demo && !c.visitPass) throw denied();
   const key = f.raw('offer');
-  const result = await offersFor(c, salon, service);
+  const result = await searchResult(c, salon, service, form, referral);
   if (!key) f.fail('offer', c.t('Choose one of the times.'));
   if (!f.ok) return page(offersView(c, salon, service, result, { values, errors: f.errors }), 400);
 
   const offer = findQuotedOffer(result, key);
   if (!offer) {
+    const received = await earlierReceipt(c, salon, submission, 'offer', f.raw('service'));
+    if (received) return received;
     return page(
-      offersView(c, salon, service, result, { values: { ...values, offer: '' }, message: c.t('That time was just taken or has changed. Here is what is free now.') }),
+      offersView(c, salon, service, result, { values: { ...values, offer: '', consent: false }, message: c.t('That time was just taken or has changed. Here is what is free now.') }),
       409,
     );
   }
@@ -183,13 +248,18 @@ async function createRequest(c) {
   const token = randomToken(24);
   const stamp = c.now.toISOString();
   let ref = shortRef();
+  const permit = await passGuard(c, c.visitPass, salon, client.contact);
+  const commission = result.route?.channel === 'nexus' ? referralFee(offer.price_cents, result.route.fee_percent, salon.currency) : 0;
   const guard = availabilityGuard(salon.id, offer, c.now);
+  const terms = termsGuard(salon, service, offer);
+  const link = routeGuard(result);
+  const channel = result.route?.channel || 'reflow';
   const reserved = await writeWithEvent(
     c.db,
     salon.id,
     'request.offer',
     () => ({
-      ref,
+      ref, channel,
       service_id: service.id,
       slot: `${offer.slot_date} ${fmtTime(offer.start_min)}`,
       base_min: offer.base_min,
@@ -205,15 +275,16 @@ async function createRequest(c) {
       return [
         c.db
           .prepare(
-            `INSERT INTO requests (salon_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
+            `INSERT INTO requests (salon_id, submission_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
                uplift_pct, upgrades_json, standard_price_cents, price_cents, currency, slot_date, start_min, end_min, capacity,
-               client_name, client_contact, consent_at, consent_version, created_at, locale, hold_expires_at)
-             SELECT ?, ?, ?, 'offer', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE (${guard.sql}) AND EXISTS (SELECT 1 FROM services WHERE id = ? AND salon_id = ? AND active = 1 AND price_cents = ? AND duration_min = ?)`,
+               pass_digest, referral_cents, client_name, client_contact, consent_at, consent_version, created_at, locale, hold_expires_at, notice_min, channel, source_id, route_id)
+             SELECT ?, ?, ?, ?, 'offer', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+             WHERE (${permit.sql}) AND (${guard.sql}) AND (${terms.sql}) AND (${link.sql})
+             ON CONFLICT(salon_id,submission_id) DO NOTHING`,
           )
           .bind(
             salon.id,
-            token,
+            submission, token,
             ref,
             service.id,
             service.name,
@@ -229,20 +300,35 @@ async function createRequest(c) {
             offer.start_min,
             offer.end_min,
             offer.capacity,
+            permit.digest, commission,
             client.name,
             client.contact,
             stamp,
             CONSENT_VERSION,
             stamp,
             c.locale,
-            new Date(c.now.getTime() + salon.hold_hours * 3600000).toISOString(),
-            ...guard.params, service.id, salon.id, service.price_cents, service.duration_min,
+            holdDeadline(salon, offer, c.now), salon.cancel_notice_min,
+            channel, result.source?.id || null, result.route?.id || null,
+            ...permit.params, ...guard.params, ...terms.params, ...link.params,
           ),
+        ...permit.consume(token),
       ];
     },
     { condition: 'EXISTS (SELECT 1 FROM requests WHERE token = ?)', conditionParams: [token], at: () => c.now },
   );
-  if (reserved[0].meta.changes !== 1) return page(offersView(c, salon, service, await offersFor(c, salon, service), { values, message: c.t('That time was just taken or has changed. Here is what is free now.') }), 409);
+  if (reserved[0].meta.changes !== 1) {
+    const received = await earlierReceipt(c, salon, submission, 'offer', f.raw('service'));
+    if (received) return received;
+    const fresh = await loadSalon(c);
+    const item = await loadService(c, fresh, service.id);
+    if (!item || !hasAccess(fresh, c.billing, c.now)) throw new HttpError(409, 'Connection unavailable.');
+    const updated = await inbound(c, form.get('via'), fresh, item);
+    c.visitPass = await invitation(c, fresh, item, updated.route);
+    if (!fresh.is_demo && !c.visitPass) throw new HttpError(409, 'Already changed');
+    return page(offersView(c, fresh, item, await searchResult(c, fresh, item, form, updated), {
+      values: { ...values, offer: '', consent: false }, message: c.t('That time was just taken or has changed. Here is what is free now.'),
+    }), 409);
+  }
   count(c, salon, 'request');
   const created = await requestByToken(c.db, token);
   await notifyNewRequest({ db: c.db, mail: c.mail, now: c.now, origin: c.url.origin }, salon, created);
@@ -253,23 +339,37 @@ async function createRequest(c) {
 async function createWaitlist(c) {
   const salon = await loadSalon(c);
   const form = await readForm(c.request);
+  if (form.has('via')) throw new HttpError(409, 'Connection unavailable.');
   formLocale(c, form, salon);
   const f = new FormReader(form, c.t);
   if (f.raw('website')) throw new HttpError(400, 'This request could not be sent. Please contact the salon directly.');
+  const submission = submissionId(form);
+  const receipt = await earlierReceipt(c, salon, submission, 'waitlist', f.raw('service'));
+  if (receipt) return receipt;
   const service = await loadService(c, salon, f.raw('service'));
   if (!service) return redirect(c.link(`/s/${salon.slug}`));
   const client = readClient(f);
+  // The waitlist is a preference, not a price lock. A changed menu still
+  // needs a new decision before the salon receives the contact details.
+  if (form.has('menu') && form.get('menu') !== menuTerms(salon, service)) {
+    return page(waitlistView(c, salon, service, {
+      message: c.t('The service has changed. Review it before joining the waitlist.'), voluntary: true,
+    }), 409);
+  }
   const note = f.multiline('note', { label: 'Your note', max: 300 });
   if (!f.ok) {
     const values = { name: f.raw('name'), contact: f.raw('contact'), consent: f.checkbox('consent'), note: f.raw('note') };
-    return page(waitlistView(c, salon, service, { values, errors: f.errors, locked: !hasAccess(salon, c.billing, c.now) }), 400);
+    return page(waitlistView(c, salon, service, { values, errors: f.errors, voluntary: true, locked: !hasAccess(salon, c.billing, c.now) }), 400);
   }
   await guardSubmission(c, salon);
 
   const token = randomToken(24);
   const stamp = c.now.toISOString();
   let ref = shortRef();
-  await writeWithEvent(
+  const terms = termsGuard(salon, service, { upgrades: [] });
+  const waitPass = await invitation(c, salon, service);
+  const permit = await passGuard(c, waitPass, salon, client.contact);
+  const [stored] = await writeWithEvent(
     c.db,
     salon.id,
     'request.waitlist',
@@ -279,14 +379,16 @@ async function createWaitlist(c) {
       return [
         c.db
           .prepare(
-            `INSERT INTO requests (salon_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
+            `INSERT INTO requests (salon_id, submission_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
                uplift_pct, upgrades_json, standard_price_cents, price_cents, currency,
-               client_name, client_contact, note, consent_at, consent_version, created_at, locale)
-             VALUES (?, ?, ?, 'waitlist', 'pending', ?, ?, ?, 0, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               client_name, client_contact, note, consent_at, consent_version, created_at, locale, pass_digest)
+             SELECT ?, ?, ?, ?, 'waitlist', 'pending', ?, ?, ?, 0, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+             WHERE (${permit.sql}) AND (${terms.sql})
+             ON CONFLICT(salon_id,submission_id) DO NOTHING`,
           )
           .bind(
             salon.id,
-            token,
+            submission, token,
             ref,
             service.id,
             service.name,
@@ -302,12 +404,19 @@ async function createWaitlist(c) {
             stamp,
             CONSENT_VERSION,
             stamp,
-            c.locale,
+            c.locale, permit.digest,
+            ...permit.params, ...terms.params,
           ),
+        ...permit.consume(token),
       ];
     },
-    { at: () => c.now },
+    { condition: 'EXISTS (SELECT 1 FROM requests WHERE token = ?)', conditionParams: [token], at: () => c.now },
   );
+  if (!stored.meta.changes) {
+    const received = await earlierReceipt(c, salon, submission, 'waitlist', f.raw('service'));
+    if (received) return received;
+    throw new HttpError(409, 'Already changed');
+  }
   count(c, salon, 'waitlist');
   const created = await requestByToken(c.db, token);
   await notifyNewRequest({ db: c.db, mail: c.mail, now: c.now, origin: c.url.origin }, salon, created);

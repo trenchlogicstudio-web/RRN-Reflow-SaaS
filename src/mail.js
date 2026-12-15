@@ -26,7 +26,7 @@ export function mailConfig(env = {}) {
   return { provider: address ? provider : null, fromAddress: address, resendKey: env.RESEND_API_KEY || '' };
 }
 
-/** "Studio Lumen via Reflow" <requests@example.com> — quotes and line breaks removed from the name. */
+/** "Studio Lumen via RRN" <requests@example.com> — quotes and line breaks removed from the name. */
 export function fromHeader(displayName, address) {
   const name = String(displayName || '')
     .replace(/[\r\n\t]+/g, ' ')
@@ -89,7 +89,7 @@ async function send(cfg, env, row, fromName, fetchImpl) {
 }
 
 /** Deliver due messages. Each one is leased first, so two workers never send the same email. */
-export async function deliverDue(db, env, cfg, now, { limit = 10, fetchImpl = globalThis.fetch, productName = 'Reflow' } = {}) {
+export async function deliverDue(db, env, cfg, now, { limit = 10, fetchImpl = globalThis.fetch, productName = 'RRN' } = {}) {
   if (!cfg.provider) return { sent: 0, failed: 0 };
   await db.prepare(`UPDATE outbox SET status = 'failed', last_error = 'Superseded by appointment change'
     WHERE status = 'pending' AND request_id IS NOT NULL AND NOT EXISTS

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { makeApp, Browser, offerKeys, setupSalon, PASSWORD } from './helpers.js';
+import { makeInvitedApp as makeApp, Browser, offerKeys, setupSalon, PASSWORD } from './helpers.js';
 import { billingConfig, hasAccess, parseWebhook, verifyStripe, verifyLemonSqueezy, checkoutLink } from '../src/billing.js';
 
 const DAY = 86400000;

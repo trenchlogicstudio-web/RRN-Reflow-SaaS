@@ -2,7 +2,7 @@
 // Data access. Every query that touches salon data is scoped by salon_id.
 
 export const SALON_COLUMNS = `id, slug, name, timezone, currency, plan, min_uplift_pct, lead_min, created_at, locale, address, phone,
-  calendar_token, is_demo, demo_expires_at, billing_status, trial_ends_at, billing_provider, billing_customer_id,
+  connector_id, calendar_bound, calendar_token, is_demo, demo_expires_at, billing_status, trial_ends_at, billing_provider, billing_customer_id,
   billing_subscription_id, billing_portal_url, billing_period_end, billing_event_at, billing_event_rank, cancel_notice_min, hold_hours`;
 
 export async function salonBySlug(db, slug) {
@@ -31,7 +31,7 @@ export async function listUpgrades(db, salonId) {
   return (
     await db
       .prepare(
-        `SELECT u.id, u.name, u.added_min, u.active, u.service_id, s.name AS service_name
+        `SELECT u.id, u.name, u.added_min, u.active, u.service_id, u.stackable, u.needs_review, s.name AS service_name
            FROM upgrades u LEFT JOIN services s ON s.id = u.service_id
           WHERE u.salon_id = ?
           ORDER BY u.active DESC, u.added_min, u.id`,
@@ -44,7 +44,7 @@ export async function listUpgrades(db, salonId) {
 export async function listWindows(db, salonId) {
   return (
     await db
-      .prepare('SELECT id, weekday, start_min, end_min, capacity FROM windows WHERE salon_id = ? ORDER BY weekday, start_min, id')
+      .prepare('SELECT id, weekday, start_min, end_min, capacity, service_id FROM windows WHERE salon_id = ? ORDER BY weekday, start_min, id')
       .bind(salonId)
       .all()
   ).results;
@@ -83,12 +83,12 @@ export async function metrics(db, salonId) {
     .prepare(
       `SELECT
          SUM(kind = 'offer') AS offers,
-         SUM(kind = 'offer' AND status = 'confirmed') AS confirmed,
+         SUM(kind = 'offer' AND status = 'confirmed' AND (outcome IS NULL OR outcome = 'completed')) AS confirmed,
          SUM(kind = 'offer' AND status = 'pending') AS pending,
          SUM(kind = 'waitlist') AS waitlist,
-         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' THEN added_min ELSE 0 END) AS added_minutes,
-         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' THEN total_min ELSE 0 END) AS quiet_minutes,
-         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' THEN standard_price_cents - price_cents ELSE 0 END) AS discount_cents
+         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' AND (outcome IS NULL OR outcome = 'completed') THEN added_min ELSE 0 END) AS added_minutes,
+         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' AND (outcome IS NULL OR outcome = 'completed') THEN total_min ELSE 0 END) AS quiet_minutes,
+         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' AND (outcome IS NULL OR outcome = 'completed') THEN standard_price_cents - price_cents ELSE 0 END) AS discount_cents
        FROM requests WHERE salon_id = ?`,
     )
     .bind(salonId)
@@ -118,9 +118,9 @@ export async function metrics(db, salonId) {
   };
 }
 
-const REQUEST_COLUMNS = `id, salon_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
+const REQUEST_COLUMNS = `id, salon_id, pass_digest, referral_cents, settled_at, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
   uplift_pct, upgrades_json, standard_price_cents, price_cents, currency, slot_date, start_min, end_min, capacity,
-  client_name, client_contact, note, consent_at, created_at, decided_at, erased_at, locale, outcome, outcome_at, canceled_by, hold_expires_at, revision`;
+  client_name, client_contact, note, consent_at, created_at, decided_at, erased_at, locale, outcome, outcome_at, canceled_by, hold_expires_at, notice_min, revision, channel, source_id, route_id, recovered_at`;
 
 export async function requestsWhere(db, salonId, where, params = [], { order = 'id DESC', limit = 100, offset = 0 } = {}) {
   return (

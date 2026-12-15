@@ -1,4 +1,4 @@
--- RRN SaaS v0.3.2: BASE SCHEMA ONLY (v1). On startup the app applies migrations in src/db/schema.js to the current version. Do not treat this file as a complete migration or restore script.
+-- RRN SaaS v0.6.1: BASE SCHEMA ONLY (v1). On startup the app applies migrations in src/db/schema.js to the current version. Do not treat this file as a complete migration or restore script.
 -- Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,

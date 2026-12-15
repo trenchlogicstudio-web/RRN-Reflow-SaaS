@@ -1,7 +1,4 @@
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-// Subscription tiers. One product, one login; each tier switches on its own
-// engine module. Only Reflow is live so far; the others collect interest.
-
 import { tk } from './i18n/index.js';
 import { ENGINE as REFLOW } from '../engines/reflow/engine.js';
 import { ENGINE as RELAY } from '../engines/relay/engine.js';
@@ -22,21 +19,21 @@ export const PLANS = [
     id: 'relay',
     name: 'Relay',
     engine: RELAY,
-    status: 'coming',
+    status: 'pilot',
     scope: tk('Several locations'),
     pitch: tk('When one location is full, route the client to your location or sister brand that has room, at the same price.'),
-    features: [tk('Everything in Reflow'), tk('Overflow routed between your locations'), tk('One view across all locations')],
-    price: tk('Opens with the first multi-location salon'),
+    features: [tk('Everything in Reflow'), tk('Overflow routed between your locations'), tk('Requests from the last 90 days')],
+    price: tk('Pilot'),
   },
   {
     id: 'nexus',
     name: 'Nexus',
     engine: NEXUS,
-    status: 'coming',
+    status: 'pilot',
     scope: tk('Partner network'),
     pitch: tk('Share overflow with trusted partner businesses. Priority is earned through reliability, never bought.'),
     features: [tk('Everything in Relay'), tk('Overflow shared with partner businesses'), tk('Trust-based priority')],
-    price: tk('Later'),
+    price: tk('Pilot'),
   },
 ];
 
