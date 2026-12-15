@@ -1,121 +1,42 @@
-# QA report — Reflow 0.3.2
+# RRN 0.6.1 | SAAS verification
 
-## 0.3.2 — 20 November 2026
+13 December 2026 · Linux · Node.js 22.23.5 · Chrome 158
 
-The open-source release. Reflow is released under the MIT License, and nothing in
-the application's behaviour, schema or translations changed.
+0.6.1 corrects one regression from 0.6.0. Every page was served with `Referrer-Policy: no-referrer`. Under that policy a browser sends `Origin: null` with a form post, and the cross-site guard refused every form with 403. Pages use `same-origin` again, as in 0.4.2 and earlier. Nothing stored, no engine and no part of the offline demo changed.
 
-- **Changed:** `LICENSE` (MIT) added; every source file carries a copyright and
-  `SPDX-License-Identifier: MIT` line, and so does the Worker bundle; `package.json`
-  names the licence and the author. The draft marketplace listing and the paragraph
-  of the handover notes about a sale are removed. `SHA256SUMS.txt` is no longer
-  shipped: in a git repository every file is already identified by its content.
-  This report is now in English. CI runs on `actions/checkout@v7` and
-  `actions/setup-node@v7`, on Node.js 22.13.0, 22.x, 24.x and 26.x.
-- **Checks:** 105 of 105 tests pass, none skipped, on Node.js 22.13.0, 22.23.4, 24
-  and 26, with the workflow run locally and with colour forced; the Worker bundle
-  builds byte for byte the same on all of them. The landing page, the demo and 15
-  app pages open in Chrome without errors. The Docker build was not run: the
-  official Node.js image could not be downloaded here.
-  [TEST_RESULTS.txt](TEST_RESULTS.txt) holds the full output of the run recorded with
-  this release.
+## Executed checks
 
-The rest of this document is the record of 0.3.1 and 0.3.0.
+- **180 of 180 automated tests passed**, none skipped. See `TEST_RESULTS.txt`. Two consecutive `npm run build` runs produced identical `dist/` files. Apart from its copyright lines, the offline HTML is the file in the RRN Demo 0.6.0 package.
+- The 0.6.0 package was first checked in headless Chrome 158. The live demo button and the login form sent `Origin: null` and received 403. The packaged `scripts/browser_check.py` stopped with 403 at the first form.
+- A new test, `same-site forms work in a browser`, derives the Origin a browser would send from each page's policy and posts the login form with it. It fails on 0.6.0 and passes on 0.6.1.
+- On 0.6.1 `scripts/browser_check.py` passed in Chrome 158: the offline tour, then owner review, approval, referral, request, confirmation and reschedule, and 200 viewport checks at 320, 390, 768 and 1280 CSS pixels with no page errors.
+- A separate walkthrough in Chrome 158 used only real forms: sign-up, guided setup, a missed booking with a private link, the client's request on a phone-sized screen, the owner's confirmation, the client's confirmed status page, a wrong password and the live demo. Each post carried the page origin. None received 403.
+- Open-source edition, checked on 15 December 2026. Apart from the copyright lines, the licence notes in `README.md`, `CHANGELOG.md` and `package.json`, the `HANDOVER.md` reference to `LISTING.md` and the repository's CI workflow, every file equals the private 0.6.1 package, which also carries `LISTING.md` and `SHA256SUMS.txt`. The suite passed again, 180 of 180, two builds matched byte for byte, and `scripts/browser_check.py` and the walkthrough passed again in Chrome 158. GitHub Actions repeats the suite and the byte-for-byte build on Node.js 22.13.0, 22.x, 24.x and 26.x.
 
-## 0.3.1 — 16 November 2026
+Live configuration, providers, deployment and physical devices remain unverified, as recorded below for 0.6.0.
 
-Starting point: RRN 0.3.0. One change of behaviour, with no change to the database
-schema and no new translations.
+## Verification recorded for 0.6.0
 
-- **What it was:** if a salon changed the price or the length of a service between
-  the moment the offer was shown and the moment the request was sent, the request
-  was stored at the new terms. A client who saw €40 on the page was recorded at €80.
-  The rules "never a discount" and "at least +30% time" were not broken by this, but
-  the stored terms were not the ones the client chose.
-- **What it is now:** choosing a time carries the price and the total duration the
-  client saw (`src/quote.js`). If either has changed in the meantime, the request is
-  refused with the existing message and the client gets a fresh offer. The same
-  holds for rescheduling.
-- **Checks on Node 22.23.4:** 105 of 105 tests pass, none skipped (101 existing and
-  4 new in `test/quote.test.js`). The test that the built Worker matches the source
-  passes after the rebuild.
-- **Not checked in this update:** Cloudflare Workers/D1, a real browser and load.
-  Every limit stated below for 0.3.0 still applies.
+12 December 2026 · Linux · Node.js 24.24.0
 
-## 0.3.0 — 27 October 2026
+The local build completed and **179 of 179 automated tests passed**. No tests were skipped. That run’s `TEST_RESULTS.txt` and `SHA256SUMS.txt` shipped in the 0.6.0 package. Tests use local data. They establish behavior under the stated scenarios, without evidence of customer retention or commercial results.
 
-Starting point: RRN 0.2.1. This release brings functional and security
-improvements; it is not a confirmation that the product is free of faults or ready
-for any volume of production traffic.
+### Workflows and migration
 
-### What was done
+- Real application routes with a local SQLite database were used for public waitlist access, staff-attested refusals, private invitations, contact mismatch, invalid or revoked invitations, simultaneous claims and event replay. The same contact in different telephone formats at a 28-day interval was blocked. Separate legacy regression fixtures supply a known invitation when exercising unrelated booking logic.
+- Calendar tests sign a service-account assertion using an ephemeral RSA key and verify it against the matching public key. A simulated provider exercises full-interval busy checks, all-day and transparent events, free-slot rejection, late conflicts, missing bindings, outages, an accepted write with a lost response, retry without a duplicate, cancellation cleanup and manual edits.
+- Separate upgrades from version 0.5.0 tested MVP to MVP, SaaS to SaaS and MVP to SaaS. The original private receipt, confirmed status, existing request fields, owner access, a saved upgrade and the audit check survived the schema 6 to 7 migration.
+- Additional checks cover rescheduling and calendar release, the public waitlist shortcut, partner terms, owner approval, one-use introductions, completion after disconnection, rejection of invalid settlement acknowledgements, no fees on no-shows or cancellations, and customer detail separation. The partner example uses a €38 destination price and a €1.90 fee.
 
-- Added an appointment overview and search, filters and pagination, completed
-  service and no-show.
-- Added cancelling and rescheduling through the client's private link; a
-  rescheduled appointment waits for the salon's confirmation again.
-- Added blocked periods and closing a whole day, a configurable cancellation
-  deadline and expiry of a temporary hold.
-- Added staff invitations, owner/staff permissions, email confirmation and
-  management of one's own account.
-- Strengthened the SQL capacity checks and the protection against concurrent
-  changes. A stale decision cannot overwrite a newer booking.
-- Strengthened billing: the current subscription state through the provider's API,
-  a check of the plan and the mode, binding a subscription to its salon, and
-  protection against stale events. An unpaid checkout does not activate access.
-- Strengthened passwords, introduced a separate pepper, and made changing and
-  resetting a password safer.
-- Added reminders and cancellation messages; stale messages tied to an earlier
-  version of a booking are skipped.
-- Booked value and the value of completed services are kept apart from collected
-  revenue. The estimates on the operator page are not accounting records.
-- Completed the translations and the documentation; added a configuration example,
-  a configuration check, a Dockerfile and CI.
+### Live configuration still required
 
-### Checks performed
+`npm run doctor` was run with no production credentials. It correctly flagged the missing public origin, admin secret, password pepper, live sender, email verification and operator identity. The release was not deployed. No live Google account, booking provider, payment, email delivery, D1 database or remote CI was tested. See `INTEGRATION.md` and `DEPLOY.md`. A connected location supports one resource. An external provider can introduce delays or require a separate record.
 
-| Check | Result |
-|---|---|
-| Automated tests on Node 24.22.1 | 101 of 101 passed; none skipped |
-| New regression tests | 22, including concurrent bookings and resets, deadlines, rescheduling, permissions, billing and email |
-| Existing tests | Kept; expectations updated for intended changes of behaviour |
-| Source and shipped Worker | The test that the built bundle matches the source passes |
-| Database migration | A local test of an old database migrated to schema 3 passes |
-| Local HTTP server | Home page, health, demo login, six working pages and CSS/JS return the expected statuses |
-| Localisation | 617 keys per translated dictionary, six translations beside English; completeness and parameters checked |
-| Production configuration | Incomplete settings refuse to start; the doctor does not show secrets |
 
-The tests use controlled clocks, an in-memory or SQLite database and simulated
-responses from outside services. They send no real email and charge no real card.
+### Interface checks
 
-### What was not confirmed
+The included offline demo was loaded locally in Qt WebEngine on Linux at widths of 320, 390, 768 and 1280 pixels. The client, front desk and economics views fit the viewport without horizontal page scrolling at these widths. The walkthrough checked all four blocked entry cases, the private invitation, conflict and release, a completed referral and the 5% economics calculation. The standalone HTML is identical in the SaaS and demo packages.
 
-A visual review on a phone or a computer was not completed: Playwright was
-available, but no Chromium executable was installed in that environment. No
-independent accessibility review was done, and no WCAG certification is claimed.
-Old screenshots from an earlier release are not included as evidence of the new
-interface.
+The hosted application was tested through HTTP handlers and local data. A full interactive production browser walkthrough is still required.
 
-No real Cloudflare deployment or D1 test, Docker build, load test, independent
-security review, real purchase or cancellation of a subscription, delivery to real
-mailboxes or restore of a production backup was performed. Those need the target
-infrastructure and the owner's accounts. The supplied CI is a configuration, not
-proof that it has already run on GitHub.
-
-PBKDF2 at 100,000 iterations with a separate pepper is a compromise for the Workers
-environment, not compliance with the OWASP recommendation of 600,000 iterations. Do
-not lose or change the pepper without a plan for resetting passwords. Details and
-the steps for going live are in DEPLOY.md.
-
-Relay and Nexus remain directions of development. No two-way integration with
-other booking services, calendars of individual staff members, charging clients
-for services or management of a chain of salons was added. This was work on the
-Reflow product, with no claim that every conceivable module is finished.
-
-The technical tests confirm substantial progress in the flows they cover. A claim
-of production readiness would also need the external checks listed above, real use
-and measurable commercial results.
-
----
-
-Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · MIT License
+Physical Android and iOS devices, desktop Chrome, Safari, Firefox, Windows and macOS were not tested in this run.

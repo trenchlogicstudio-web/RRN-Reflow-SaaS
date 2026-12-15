@@ -88,6 +88,9 @@ ${flash(c, flashCode)}
           ${CURRENCIES.map((cur) => html`<option value="${cur}"${selected(cur === v.currency)}>${cur}</option>`)}
         </select>
         ${errorFor(errors, 'currency')}
+        ${errors.currency && CURRENCIES.includes(v.currency) && v.currency !== salon.currency ? html`<label class="check">
+          <input type="checkbox" name="accept_currency" value="${v.currency}">${t('Keep these amounts in {currency}.', { currency: v.currency })}
+        </label>` : ''}
       </div>
     </div>
     <div class="row row-2">
@@ -219,7 +222,7 @@ export function planView(c, { interest, flashCode = '', banners = [], billing })
   const salon = c.user.salon;
   const canSubscribe = billing.enabled && !['active', 'past_due'].includes(salon.billing_status) && !salon.is_demo;
   const body = html`
-<div class="page-head"><div><h1>${t('Plan')}</h1><p class="muted">${t('One account, three levels.')}</p></div></div>
+<div class="page-head"><div><h1>${t('Plan')}</h1><p class="muted">${t('Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.')}</p></div></div>
 ${flash(c, flashCode)}
 ${
   billing.enabled
@@ -243,6 +246,8 @@ ${
     <div class="tier-state">${
       live
         ? html`${t('Your plan')}<br><span class="small muted">${billing.enabled ? planOffer(c) : t(p.price)}</span>`
+        : c.config.networkEnabled
+          ? html`<a class="btn btn-outline" href="/app/network">${t('Pilot')} · ${t('Connections')}</a>`
         : asked
           ? html`${t('On the list')}<br><span class="small muted">${t('We will tell you when it opens')}</span>`
           : html`<form method="post" action="/app/plan/interest"><input type="hidden" name="tier" value="${p.id}"><button class="btn btn-outline btn-small" type="submit">${t('Tell me when {plan} opens', { plan: p.name })}</button></form>`
@@ -271,6 +276,11 @@ const EVENT_LABELS = {
   'request.closed': tk('Waitlist request handled'),
   'billing.updated': tk('Subscription changed'),
   'setup.applied': tk('Set up from a template'),
+  'connection.invited': tk('Connection invitation sent'),
+  'connection.approved': tk('Connection confirmed'),
+  'connection.removed': tk('Connection removed'),
+  'connection.blocked': tk('Salon blocked'),
+  'connection.unblocked': tk('Salon unblocked'),
 };
 
 const BILLING_STATUS = {
@@ -332,13 +342,25 @@ function describeEvent(c, e, currency) {
 export function auditView(c, { chain, events, banners = [] }) {
   const t = c.t;
   const currency = c.user.salon.currency;
+  const state = !chain.ok
+    ? notice(
+        'error',
+        chain.problem === 'key'
+          ? t('This log is signed, but this server is missing its secret key, so it cannot be checked.')
+          : t('Chain broken at entry {id}. An entry was changed or removed outside the app.', { id: chain.brokenAt }),
+      )
+    : notice('ok', t.n(chain.count, 'Chain intact: {n} entry checked, none changed.', 'Chain intact: {n} entries checked, none changed.'));
+  const signature = !chain.ok
+    ? ''
+    : !chain.keyed
+      ? t('Entries are not signed: this server has no secret key.')
+      : chain.signed
+        ? t('Entries are signed with the server’s secret key, so they cannot be rewritten from the database alone.')
+        : t('Entries written before signing was switched on are not signed yet. Your next change signs the log.');
   const body = html`
-<div class="page-head"><div><h1>${t('Audit log')}</h1><p class="muted">${t('Each entry carries the fingerprint of the one before it, so a changed or deleted entry breaks the chain.')}</p></div></div>
-${
-  chain.ok
-    ? notice('ok', t.n(chain.count, 'Chain intact: {n} entry checked, none changed.', 'Chain intact: {n} entries checked, none changed.'))
-    : notice('error', t('Chain broken at entry {id}. An entry was changed or removed outside the app.', { id: chain.brokenAt }))
-}
+<div class="page-head"><div><h1>${t('Audit log')}</h1><p class="muted">${t('Each entry carries the fingerprint of the one before it, so changing or removing an earlier entry breaks the chain. Keep a copy of the latest fingerprint to notice if newer entries are removed.')}</p></div></div>
+${state}
+${signature ? html`<p class="small muted">${signature}</p>` : ''}
 <ul class="events">${events.map(
     (e) => html`<li>
     <time datetime="${e.created_at}">${t.instant(e.created_at, c.user.salon.timezone)}</time>

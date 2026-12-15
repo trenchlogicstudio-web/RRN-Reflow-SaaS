@@ -1,4 +1,4 @@
-// RRN SaaS v0.3.2 (Reflow tier): single-file Cloudflare Worker, built from source by build.js (no dependencies). Do not edit by hand.
+// RRN SaaS v0.6.1 (Reflow · Relay · Nexus): single-file Cloudflare Worker, built from source by build.js (no dependencies). Do not edit by hand.
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 
 // src/config.js
@@ -8,14 +8,14 @@ const __m0 = (() => {
 // (Cloudflare: Worker → Settings → Variables and Secrets). Nothing here is secret
 // except authentication, email and billing keys: store those as secrets.
 
-const VERSION = '0.3.2';
-const RELEASE_NOTE = 'verified billing, safe booking lifecycle, team access and operational readiness';
+const VERSION = '0.6.1';
+const RELEASE_NOTE = 'Private recovery offers and calendar checks';
 
 const RETENTION_DAYS = 90; // client name and contact are erased this long after the appointment
 const SESSION_DAYS = 30;
 const ADMIN_SESSION_HOURS = 12;
 const RESET_LINK_HOURS = 24;
-const CONSENT_VERSION = 'c1';
+const CONSENT_VERSION = 'c2';
 
 function loadConfig(env = {}) {
   const iter = Number.parseInt(env.PBKDF2_ITERATIONS || '', 10);
@@ -25,7 +25,7 @@ function loadConfig(env = {}) {
     authPepper: typeof env.AUTH_PEPPER === 'string' ? env.AUTH_PEPPER : '',
     requireEmailVerification: env.REQUIRE_EMAIL_VERIFICATION === 'on' || env.APP_ENV === 'production',
     version: VERSION,
-    productName: clean(env.PRODUCT_NAME) || 'Reflow',
+    productName: clean(env.PRODUCT_NAME) || 'RRN',
     operatorName: clean(env.OPERATOR_NAME) || '',
     contactEmail: clean(env.CONTACT_EMAIL) || '',
     // Legal notice / imprint (required for businesses in Germany and Austria, among others):
@@ -34,6 +34,7 @@ function loadConfig(env = {}) {
     // The operator page stays switched off until a long random key is configured.
     adminKey: typeof env.ADMIN_KEY === 'string' && env.ADMIN_KEY.length >= 24 ? env.ADMIN_KEY : null,
     // "Try the live demo" creates a private sample salon for 24 hours. On unless DEMO_MODE=off.
+    networkEnabled: env.NETWORK_MODE === 'on' || (!env.NETWORK_MODE && env.APP_ENV !== 'production'),
     demoEnabled: env.DEMO_MODE !== 'off',
     // Workers currently caps a single PBKDF2 call at 100,000. Use Paid Workers
     // and a separately stored pepper; never silently reduce the work factor.
@@ -42,8 +43,12 @@ function loadConfig(env = {}) {
 }
 
 function origin(value) {
-  try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.origin : ''; }
-  catch { return ''; }
+  try {
+    const url = new URL(value);
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.origin : '';
+  } catch {
+    return '';
+  }
 }
 
 function lines(v) {
@@ -385,7 +390,7 @@ function mailConfig(env = {}) {
   return { provider: address ? provider : null, fromAddress: address, resendKey: env.RESEND_API_KEY || '' };
 }
 
-/** "Studio Lumen via Reflow" <requests@example.com> — quotes and line breaks removed from the name. */
+/** "Studio Lumen via RRN" <requests@example.com> — quotes and line breaks removed from the name. */
 function fromHeader(displayName, address) {
   const name = String(displayName || '')
     .replace(/[\r\n\t]+/g, ' ')
@@ -448,7 +453,7 @@ async function send(cfg, env, row, fromName, fetchImpl) {
 }
 
 /** Deliver due messages. Each one is leased first, so two workers never send the same email. */
-async function deliverDue(db, env, cfg, now, { limit = 10, fetchImpl = globalThis.fetch, productName = 'Reflow' } = {}) {
+async function deliverDue(db, env, cfg, now, { limit = 10, fetchImpl = globalThis.fetch, productName = 'RRN' } = {}) {
   if (!cfg.provider) return { sent: 0, failed: 0 };
   await db.prepare(`UPDATE outbox SET status = 'failed', last_error = 'Superseded by appointment change'
     WHERE status = 'pending' AND request_id IS NOT NULL AND NOT EXISTS
@@ -513,7 +518,7 @@ function readiness(env = {}) {
     { id: 'admin', ok: (config.adminKey || '').length >= 32, description: 'ADMIN_KEY has at least 32 random characters' },
     { id: 'pepper', ok: config.authPepper.length >= 32, description: 'AUTH_PEPPER is a separate secret of at least 32 random characters' },
     { id: 'password_cost', ok: config.pbkdf2Iterations === 100000, description: 'Password work factor is set to the Workers maximum (100,000)' },
-    { id: 'email', ok: ['resend','cloudflare'].includes(mail.provider), description: 'A real email provider and sender are configured' },
+    { id: 'email', ok: ['resend', 'cloudflare'].includes(mail.provider), description: 'A real email provider and sender are configured' },
     { id: 'verification', ok: config.requireEmailVerification, description: 'Email ownership verification is required' },
     { id: 'operator', ok: Boolean(config.operatorName && config.contactEmail), description: 'Operator name and support contact are configured' },
   ];
@@ -743,6 +748,8 @@ function withSecurityHeaders(response, { secure = false, cache = 'no-store' } = 
   headers.set('content-security-policy', CSP);
   headers.set('x-content-type-options', 'nosniff');
   headers.set('x-frame-options', 'DENY');
+  // Not no-referrer: under that policy browsers send Origin: null with a form post,
+  // and isSameOrigin above would refuse every form on the site.
   headers.set('referrer-policy', 'same-origin');
   headers.set('cross-origin-opener-policy', 'same-origin');
   if (!headers.has('cross-origin-resource-policy')) headers.set('cross-origin-resource-policy', 'same-origin');
@@ -1032,6 +1039,89 @@ CREATE TABLE IF NOT EXISTS account_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_account_tokens_user ON account_tokens(user_id, kind);
 `,
+  4: `
+CREATE TABLE routes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  target_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  source_service INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  target_service INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  channel TEXT NOT NULL CHECK(channel IN ('relay','nexus')),
+  service_name TEXT NOT NULL, currency TEXT NOT NULL, timezone TEXT NOT NULL,
+  base_min INTEGER NOT NULL, price_cents INTEGER NOT NULL,
+  source_slug TEXT NOT NULL, target_slug TEXT NOT NULL,
+  source_name TEXT NOT NULL, target_name TEXT NOT NULL,
+  source_address TEXT NOT NULL, target_address TEXT NOT NULL,
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL, approved_at TEXT,
+  CHECK(source_id <> target_id),
+  UNIQUE(source_service, target_id)
+);
+CREATE INDEX idx_routes_source ON routes(source_id);
+CREATE INDEX idx_routes_target ON routes(target_id);
+ALTER TABLE requests ADD COLUMN channel TEXT NOT NULL DEFAULT 'reflow' CHECK(channel IN ('reflow','relay','nexus'));
+ALTER TABLE requests ADD COLUMN source_id INTEGER REFERENCES salons(id) ON DELETE SET NULL;
+ALTER TABLE requests ADD COLUMN route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL;
+ALTER TABLE requests ADD COLUMN recovered_at TEXT;
+ALTER TABLE requests ADD COLUMN submission_id TEXT;
+CREATE UNIQUE INDEX idx_requests_submission ON requests(salon_id,submission_id);
+CREATE INDEX idx_requests_sent ON requests(source_id, created_at);
+CREATE INDEX idx_requests_channel ON requests(salon_id, channel, created_at);
+`,
+  5: `
+CREATE TABLE route_blocks (
+  target_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  source_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (target_id, source_id)
+);
+CREATE INDEX idx_routes_waiting ON routes(source_id, target_id, approved_at);
+ALTER TABLE events ADD COLUMN alg INTEGER NOT NULL DEFAULT 1 CHECK (alg IN (1, 2));
+`,
+  6: `
+ALTER TABLE upgrades ADD COLUMN stackable INTEGER NOT NULL DEFAULT 0 CHECK (stackable IN (0, 1));
+ALTER TABLE upgrades ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0 CHECK (needs_review IN (0, 1));
+UPDATE upgrades SET service_id = (SELECT MIN(s.id) FROM services s WHERE s.salon_id = upgrades.salon_id)
+  WHERE service_id IS NULL AND (SELECT COUNT(*) FROM services s WHERE s.salon_id = upgrades.salon_id) = 1;
+UPDATE upgrades SET needs_review = 1 WHERE service_id IS NULL;
+ALTER TABLE windows ADD COLUMN service_id INTEGER REFERENCES services(id) ON DELETE CASCADE;
+ALTER TABLE requests ADD COLUMN notice_min INTEGER;
+UPDATE requests SET notice_min = (SELECT s.cancel_notice_min FROM salons s WHERE s.id = requests.salon_id) WHERE kind = 'offer';
+ALTER TABLE routes ADD COLUMN target_service_name TEXT;
+UPDATE routes SET target_service_name = service_name;
+`,
+  7: `
+ALTER TABLE salons ADD COLUMN connector_id TEXT;
+ALTER TABLE salons ADD COLUMN calendar_bound TEXT;
+CREATE UNIQUE INDEX idx_connector ON salons(connector_id);
+CREATE TABLE rescue_passes (
+  digest TEXT PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  service_id INTEGER NOT NULL, terms TEXT NOT NULL, contact_key TEXT NOT NULL, issued_at TEXT NOT NULL,
+  requested_date TEXT NOT NULL, requested_start INTEGER NOT NULL, proof TEXT NOT NULL, event_key TEXT,
+  expires_at TEXT NOT NULL, used_at TEXT, destination INTEGER,
+  UNIQUE(salon_id,event_key)
+);
+CREATE INDEX idx_pass_user ON rescue_passes(contact_key, salon_id, used_at);
+ALTER TABLE requests ADD COLUMN pass_digest TEXT;
+CREATE UNIQUE INDEX idx_used_pass ON requests(pass_digest);
+ALTER TABLE requests ADD COLUMN referral_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE requests ADD COLUMN settled_at TEXT;
+ALTER TABLE routes ADD COLUMN fee_percent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE routes ADD COLUMN target_min INTEGER;
+ALTER TABLE routes ADD COLUMN target_cents INTEGER;
+UPDATE routes SET target_min = base_min, target_cents = price_cents;
+CREATE TABLE partner_intros (
+  digest TEXT PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL, peer_id INTEGER REFERENCES salons(id) ON DELETE CASCADE,
+  UNIQUE(salon_id, peer_id)
+);
+CREATE TABLE calendar_entries (
+  event_id TEXT PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
+  calendar_hash TEXT NOT NULL, start_at TEXT NOT NULL, end_at TEXT NOT NULL,
+  state TEXT NOT NULL, touched TEXT NOT NULL, UNIQUE(request_id,revision)
+);
+CREATE INDEX idx_calendar_sync ON calendar_entries(state,touched);
+`,
 };
 
 const SCHEMA_VERSION = Math.max(1, ...Object.keys(MIGRATIONS).map(Number));
@@ -1057,6 +1147,7 @@ async function currentVersion(db) {
 async function ensureSchema(db) {
   if (ready.has(db)) return;
   let version = await currentVersion(db);
+  if (!Number.isInteger(version) || version < 0 || version > SCHEMA_VERSION) throw new Error('Incompatible schema version');
   if (version < 1) {
     await db.batch(schemaStatements().map((s) => db.prepare(s)));
     version = 1;
@@ -1080,7 +1171,7 @@ return { SCHEMA_SQL, MIGRATIONS, SCHEMA_VERSION, schemaStatements, ensureSchema 
 const __m8 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 /*!
- * Reflow engine · v0.1.0 · RRN SaaS
+ * Reflow engine · v0.3.0 · RRN SaaS
  *
  * Turns "fully booked" into an upgraded booking in a quiet hour,
  * at exactly the standard price.
@@ -1089,13 +1180,13 @@ const __m8 = (() => {
  * The same file runs unchanged in Node, in browsers and on Cloudflare Workers,
  * so it can be lifted out of the SaaS and licensed on its own.
  *
- * Invariants (each one is also enforced by a CHECK constraint in the database):
+ * Invariants (I1 and I2 have database CHECKs, I3 has a conditional write):
  *   I1  An offer's price is exactly the service's standard price. Never a discount.
  *   I2  An offer adds at least MIN_UPLIFT_PCT (30%) of the base service time.
  *   I3  An offer sits inside a quiet-hour window the salon declared, within its capacity.
  */
 
-const ENGINE = Object.freeze({ name: 'reflow', version: '0.1.0' });
+const ENGINE = Object.freeze({ name: 'reflow', version: '0.3.0' });
 
 const MIN_UPLIFT_PCT = 30;
 
@@ -1120,7 +1211,6 @@ const DEFAULTS = Object.freeze({
   gridMin: 30, // candidate start times step from the window start
 });
 
-const MAX_POOL = 12; // upgrades considered per service (2^12 subsets at most)
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /* ------------------------------------------------------------------ */
@@ -1215,6 +1305,7 @@ function applies(upgrade, service) {
   return (
     upgrade &&
     upgrade.active !== 0 &&
+    upgrade.needs_review !== 1 &&
     isInt(upgrade.id) &&
     isInt(upgrade.added_min) &&
     upgrade.added_min > 0 &&
@@ -1230,31 +1321,43 @@ function applies(upgrade, service) {
 function selectBundle(service, upgrades, upliftPct = MIN_UPLIFT_PCT) {
   if (!service || !isInt(service.duration_min) || service.duration_min <= 0) return null;
   const need = requiredAddedMin(service.duration_min, upliftPct);
-  const pool = (upgrades || [])
-    .filter((u) => applies(u, service))
-    .sort((a, b) => a.added_min - b.added_min || a.id - b.id)
-    .slice(0, MAX_POOL);
-
+  // Keep the best path to each reachable total below the threshold.
+  // A path at or above the threshold cannot improve by adding minutes.
+  const pool = (upgrades || []).filter((u) => applies(u, service)).sort((a, b) => a.id - b.id);
+  // Two copies of one treatment cannot be sold as two different benefits.
+  // Consider alternatives of the same name in one step of the search.
+  const normalized = name => String(name || '').normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
+  const groups = new Map();
+  const seen = new Set();
+  for (const item of pool) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    const key = normalized(item.name) || item.id;
+    if (key === normalized(service.name)) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  const paths = new Map([[0, { added_min: 0, items: [], ids: [] }]]);
   let best = null;
-  for (let mask = 1; mask < 1 << pool.length; mask++) {
-    let sum = 0;
-    const items = [];
-    for (let i = 0; i < pool.length; i++) {
-      if (mask & (1 << i)) {
-        sum += pool[i].added_min;
-        items.push(pool[i]);
+  for (const group of groups.values()) {
+    const prior = [...paths.values()];
+    for (const item of group) {
+      // For standalone use, an omitted flag retains the original engine API.
+      // The application always supplies a flag and defaults to standalone care.
+      const single = item.stackable === 0 || item.stackable === false;
+      for (const path of single ? [paths.get(0)] : prior) {
+        const sum = path.added_min + item.added_min;
+        if (single && sum < need) continue;
+        const previous = sum < need ? paths.get(sum) : best;
+        if (previous && (sum > previous.added_min ||
+            (sum === previous.added_min && path.items.length + 1 > previous.items.length))) continue;
+        const ids = [...path.ids, item.id].sort((a, b) => a - b);
+        if (previous && sum === previous.added_min && ids.length === previous.ids.length &&
+            compareIds(ids, previous.ids) >= 0) continue;
+        const candidate = { added_min: sum, items: [...path.items, item], ids };
+        if (sum >= need) best = candidate;
+        else paths.set(sum, candidate);
       }
-    }
-    if (sum < need) continue;
-    const ids = items.map((u) => u.id).sort((a, b) => a - b);
-    if (
-      !best ||
-      sum < best.added_min ||
-      (sum === best.added_min &&
-        (items.length < best.items.length ||
-          (items.length === best.items.length && compareIds(ids, best.ids) < 0)))
-    ) {
-      best = { added_min: sum, items, ids };
     }
   }
   if (!best) return null;
@@ -1285,18 +1388,35 @@ function isValidWindow(w) {
   );
 }
 
+function coversService(window, service) {
+  return isValidWindow(window) && (window.service_id == null || window.service_id === service.id);
+}
+
+function serviceFit(service, upgrades, windows, pct) {
+  const bundle = service.active === 0 ? null : selectBundle(service, upgrades, pct);
+  const total = bundle ? service.duration_min + bundle.added_min : null;
+  const fits = Boolean(bundle && windows.some(w => coversService(w, service) && w.end_min - w.start_min >= total));
+  return { bundle, total, fits };
+}
+
 function assertNow(now) {
   if (!now || !DATE_RE.test(String(now.date)) || !isInt(now.min) || now.min < 0 || now.min > 1439) {
     throw new TypeError('Reflow engine: "now" must be { date: "YYYY-MM-DD", min: 0..1439 } in salon local time');
   }
 }
 
-function overlapCount(busy, date, start, end) {
-  let n = 0;
+// A pooled chair is occupied on [start, end). Adjacent bookings can
+// share the same chair. Build the load once per date, including blocks.
+function dayLoad(busy, date) {
+  const load = new Int32Array(1441);
   for (const b of busy) {
-    if (b.slot_date === date && b.start_min < end && b.end_min > start) n += Number.isSafeInteger(b.units) && b.units > 0 ? b.units : 1;
+    if (b.slot_date !== date) continue;
+    const units = isInt(b.units) && b.units > 0 ? b.units : 1;
+    load[b.start_min] += units;
+    load[b.end_min] -= units;
   }
-  return n;
+  for (let m = 1; m < 1440; m++) load[m] += load[m - 1];
+  return load;
 }
 
 /** Stable identifier of one offer: date, start minute and the upgrade ids. */
@@ -1349,6 +1469,10 @@ function computeOffers(input) {
     horizonDays = DEFAULTS.horizonDays,
     maxOffers = DEFAULTS.maxOffers,
     gridMin = DEFAULTS.gridMin,
+    dateOnly = '',
+    fromMin = 0,
+    untilMin = 1440,
+    acceptSlot = () => true,
   } = input || {};
   assertNow(now);
 
@@ -1369,7 +1493,7 @@ function computeOffers(input) {
   const bundle = selectBundle(service, upgrades, pct);
   if (!bundle) return waitlist(REASON.NO_UPGRADE_BUNDLE, { required_added_min: required });
 
-  const usable = (windows || []).filter(isValidWindow);
+  const usable = (windows || []).filter(w => coversService(w, service));
   if (!usable.length) return waitlist(REASON.NO_QUIET_HOURS, { required_added_min: required, bundle });
 
   const total = service.duration_min + bundle.added_min;
@@ -1380,19 +1504,24 @@ function computeOffers(input) {
   for (let d = 0; d < horizonDays && offers.length < maxOffers; d++) {
     const date = addDays(now.date, d);
     const weekday = isoWeekday(date);
-    let best = null;
+    if (dateOnly && dateOnly !== date) continue;
+    const starts = new Map();
     for (const w of usable) {
       if (w.weekday !== weekday) continue;
       for (let t = w.start_min; t + total <= w.end_min; t += step) {
-        if (best && t >= best.start) break;
-        if (d * 1440 + t < earliest) continue;
-        if (overlapCount(busy, date, t, t + total) < w.capacity) {
-          best = { start: t, capacity: w.capacity };
-          break;
-        }
+        if (d * 1440 + t < earliest || t < fromMin || t + total > untilMin) continue;
+        starts.set(t, Math.max(starts.get(t) || 0, w.capacity));
       }
     }
-    if (best) offers.push(makeOffer(service, bundle, pct, date, weekday, best.start, best.capacity));
+    if (!starts.size) continue;
+    const load = dayLoad(busy, date);
+    for (const [start, capacity] of [...starts].sort(([a], [b]) => a - b)) {
+      if (load.subarray(start, start + total).some((units) => units >= capacity)) continue;
+      const candidate = makeOffer(service, bundle, pct, date, weekday, start, capacity);
+      if (!acceptSlot(candidate)) continue;
+      offers.push(candidate);
+      if (!dateOnly || offers.length >= maxOffers) break;
+    }
   }
 
   if (!offers.length) return waitlist(REASON.NO_FREE_SLOT, { required_added_min: required, bundle });
@@ -1453,7 +1582,7 @@ function selfTest() {
 
   return { engine: ENGINE.name, version: ENGINE.version, ok: checks.every((c) => c.pass), checks };
 }
-return { ENGINE, MIN_UPLIFT_PCT, DISCOUNT_VIOLATION, STATUS, REASON, DEFAULTS, addDays, isoWeekday, effectiveUpliftPct, requiredAddedMin, assertNoDiscount, assertMinUplift, assertOffer, selectBundle, offerKey, computeOffers, findOffer, selfTest };
+return { ENGINE, MIN_UPLIFT_PCT, DISCOUNT_VIOLATION, STATUS, REASON, DEFAULTS, addDays, isoWeekday, effectiveUpliftPct, requiredAddedMin, assertNoDiscount, assertMinUplift, assertOffer, selectBundle, coversService, serviceFit, offerKey, computeOffers, findOffer, selfTest };
 })();
 
 // src/time.js
@@ -1559,7 +1688,7 @@ const __m10 = (() => {
 // Data access. Every query that touches salon data is scoped by salon_id.
 
 const SALON_COLUMNS = `id, slug, name, timezone, currency, plan, min_uplift_pct, lead_min, created_at, locale, address, phone,
-  calendar_token, is_demo, demo_expires_at, billing_status, trial_ends_at, billing_provider, billing_customer_id,
+  connector_id, calendar_bound, calendar_token, is_demo, demo_expires_at, billing_status, trial_ends_at, billing_provider, billing_customer_id,
   billing_subscription_id, billing_portal_url, billing_period_end, billing_event_at, billing_event_rank, cancel_notice_min, hold_hours`;
 
 async function salonBySlug(db, slug) {
@@ -1588,7 +1717,7 @@ async function listUpgrades(db, salonId) {
   return (
     await db
       .prepare(
-        `SELECT u.id, u.name, u.added_min, u.active, u.service_id, s.name AS service_name
+        `SELECT u.id, u.name, u.added_min, u.active, u.service_id, u.stackable, u.needs_review, s.name AS service_name
            FROM upgrades u LEFT JOIN services s ON s.id = u.service_id
           WHERE u.salon_id = ?
           ORDER BY u.active DESC, u.added_min, u.id`,
@@ -1601,7 +1730,7 @@ async function listUpgrades(db, salonId) {
 async function listWindows(db, salonId) {
   return (
     await db
-      .prepare('SELECT id, weekday, start_min, end_min, capacity FROM windows WHERE salon_id = ? ORDER BY weekday, start_min, id')
+      .prepare('SELECT id, weekday, start_min, end_min, capacity, service_id FROM windows WHERE salon_id = ? ORDER BY weekday, start_min, id')
       .bind(salonId)
       .all()
   ).results;
@@ -1640,12 +1769,12 @@ async function metrics(db, salonId) {
     .prepare(
       `SELECT
          SUM(kind = 'offer') AS offers,
-         SUM(kind = 'offer' AND status = 'confirmed') AS confirmed,
+         SUM(kind = 'offer' AND status = 'confirmed' AND (outcome IS NULL OR outcome = 'completed')) AS confirmed,
          SUM(kind = 'offer' AND status = 'pending') AS pending,
          SUM(kind = 'waitlist') AS waitlist,
-         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' THEN added_min ELSE 0 END) AS added_minutes,
-         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' THEN total_min ELSE 0 END) AS quiet_minutes,
-         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' THEN standard_price_cents - price_cents ELSE 0 END) AS discount_cents
+         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' AND (outcome IS NULL OR outcome = 'completed') THEN added_min ELSE 0 END) AS added_minutes,
+         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' AND (outcome IS NULL OR outcome = 'completed') THEN total_min ELSE 0 END) AS quiet_minutes,
+         SUM(CASE WHEN kind = 'offer' AND status = 'confirmed' AND (outcome IS NULL OR outcome = 'completed') THEN standard_price_cents - price_cents ELSE 0 END) AS discount_cents
        FROM requests WHERE salon_id = ?`,
     )
     .bind(salonId)
@@ -1675,9 +1804,9 @@ async function metrics(db, salonId) {
   };
 }
 
-const REQUEST_COLUMNS = `id, salon_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
+const REQUEST_COLUMNS = `id, salon_id, pass_digest, referral_cents, settled_at, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
   uplift_pct, upgrades_json, standard_price_cents, price_cents, currency, slot_date, start_min, end_min, capacity,
-  client_name, client_contact, note, consent_at, created_at, decided_at, erased_at, locale, outcome, outcome_at, canceled_by, hold_expires_at, revision`;
+  client_name, client_contact, note, consent_at, created_at, decided_at, erased_at, locale, outcome, outcome_at, canceled_by, hold_expires_at, notice_min, revision, channel, source_id, route_id, recovered_at`;
 
 async function requestsWhere(db, salonId, where, params = [], { order = 'id DESC', limit = 100, offset = 0 } = {}) {
   return (
@@ -1926,14 +2055,11 @@ const __default = {
   "When one location is full, route the client to your location or sister brand that has room, at the same price.": "Ist ein Standort voll, leiten Sie Kunden zu Ihrem Standort oder Ihrer Schwestermarke mit freien Plätzen weiter, zum gleichen Preis.",
   "Everything in Reflow": "Alles aus Reflow",
   "Overflow routed between your locations": "Überhang zwischen Ihren Standorten verteilt",
-  "One view across all locations": "Ein Überblick über alle Standorte",
-  "Opens with the first multi-location salon": "Startet mit dem ersten Salon mit mehreren Standorten",
   "Partner network": "Partnernetzwerk",
   "Share overflow with trusted partner businesses. Priority is earned through reliability, never bought.": "Teilen Sie Überhang mit vertrauenswürdigen Partnerbetrieben. Vorrang wird durch Zuverlässigkeit verdient, nie gekauft.",
   "Everything in Relay": "Alles aus Relay",
   "Overflow shared with partner businesses": "Überhang mit Partnerbetrieben geteilt",
   "Trust-based priority": "Vorrang auf Vertrauensbasis",
-  "Later": "Später",
   "This page does not exist.": "Diese Seite gibt es nicht.",
   "That user does not exist.": "Diesen Benutzer gibt es nicht.",
   "Create your own account": "Erstellen Sie ein eigenes Konto",
@@ -2032,7 +2158,6 @@ const __default = {
   "Highlights": "Strähnchen",
   "Deep conditioning treatment": "Intensiv-Pflegekur",
   "Scalp massage": "Kopfhautmassage",
-  "Gloss treatment": "Glossing",
   "Extended styling": "Erweitertes Styling",
   "Barbershop": "Barbershop",
   "Haircut": "Haarschnitt",
@@ -2040,8 +2165,6 @@ const __default = {
   "Haircut & beard": "Haarschnitt & Bart",
   "Hot towel shave": "Nassrasur mit heißem Tuch",
   "Hot towel treatment": "Behandlung mit heißem Tuch",
-  "Beard oil treatment": "Bartöl-Pflege",
-  "Face mask": "Gesichtsmaske",
   "Nail studio": "Nagelstudio",
   "Gel manicure": "Gel-Maniküre",
   "Classic manicure": "Klassische Maniküre",
@@ -2049,8 +2172,6 @@ const __default = {
   "Gel pedicure": "Gel-Pediküre",
   "Hand massage": "Handmassage",
   "Paraffin treatment": "Paraffinbad",
-  "Cuticle care": "Nagelhautpflege",
-  "Nail art accent": "Nail-Art-Akzent",
   "Beauty & spa": "Kosmetik & Spa",
   "Classic facial": "Klassische Gesichtsbehandlung",
   "Relaxing massage": "Entspannungsmassage",
@@ -2114,7 +2235,6 @@ const __default = {
   "No services yet. Start from a template, or add the ones clients most often find fully booked.": "Noch keine Leistungen. Beginnen Sie mit einer Vorlage oder fügen Sie die Leistungen hinzu, bei denen Sie am häufigsten ausgebucht sind.",
   "Can be added to": "Kombinierbar mit",
   "All services": "Allen Leistungen",
-  "Extra care you can give when a chair is free: a scalp massage, a treatment, a longer finish. Each offer combines the fewest upgrades needed to add at least {pct}% more time.": "Zusätzliche Pflege, die Sie geben können, wenn ein Platz frei ist: eine Kopfhautmassage, eine Pflegekur, ein längeres Finish. Jedes Angebot kombiniert so wenige Upgrades wie nötig, um mindestens {pct} % mehr Zeit zu erreichen.",
   "Add an upgrade": "Upgrade hinzufügen",
   "Add upgrade": "Upgrade hinzufügen",
   "Your upgrades": "Ihre Upgrades",
@@ -2129,10 +2249,7 @@ const __default = {
   "Pick the closest salon type. You will see its usual services and upgrades, enter your own prices, and can change everything later.": "Wählen Sie den passendsten Salontyp. Sie sehen die üblichen Leistungen und Upgrades, geben Ihre eigenen Preise ein und können später alles ändern.",
   "Or add services one by one": "Oder Leistungen einzeln hinzufügen",
   "Untick what you do not offer, adjust names and minutes, and enter your prices. Clients always pay exactly these prices.": "Entfernen Sie das Häkchen bei allem, was Sie nicht anbieten, passen Sie Namen und Minuten an und geben Sie Ihre Preise ein. Kunden zahlen immer genau diese Preise.",
-  "Offer": "Anbieten",
-  "Extra care added to an offer so that it lasts at least {pct}% longer.": "Zusätzliche Pflege, die ein Angebot um mindestens {pct} % verlängert.",
   "Quiet hours": "Ruhige Zeiten",
-  "When do you usually have a free chair? You can add more times later.": "Wann haben Sie meistens einen freien Platz? Weitere Zeiten können Sie später hinzufügen.",
   "Days": "Tage",
   "From": "Von",
   "Until": "Bis",
@@ -2140,7 +2257,6 @@ const __default = {
   "Text message": "SMS",
   "Details erased": "Daten gelöscht",
   "Hi {name}, your appointment at {salon} is confirmed: {date} at {time}. {what} ({length}) for {price}, your usual price. Reference {ref}.": "Hallo {name}, Ihr Termin bei {salon} ist bestätigt: {date} um {time}. {what} ({length}) für {price}, Ihren üblichen Preis. Referenz {ref}.",
-  "Hi {name}, this is {salon}. A place has opened up for {service}:": "Hallo {name}, hier ist {salon}. Für {service} ist ein Platz frei geworden:",
   "Waitlist": "Warteliste",
   "Waiting for you": "Wartet auf Sie",
   "standard price": "regulärer Preis",
@@ -2150,12 +2266,7 @@ const __default = {
   "Message for the client": "Nachricht an den Kunden",
   "Copy message": "Nachricht kopieren",
   "Reference {ref}, received {date}": "Referenz {ref}, eingegangen am {date}",
-  "Mark as contacted": "Als kontaktiert markieren",
-  "Visits to your page": "Besuche Ihrer Seite",
-  "Saw upgraded times": "Termine mit Upgrade gesehen",
-  "Sent a request": "Anfrage gesendet",
   "Last 30 days": "Letzte 30 Tage",
-  "{pct}% of the step before": "{pct} % des vorherigen Schritts",
   "Joined the waitlist: {n}. Times no upgraded slot was free: {m}.": "Auf die Warteliste eingetragen: {n}. Kein Termin mit Upgrade frei: {m}.",
   "Add the services clients book": "Leistungen hinzufügen, die Kunden buchen",
   "Pick your salon type and enter your prices": "Salontyp wählen und Preise eingeben",
@@ -2169,7 +2280,6 @@ const __default = {
   "Requests received": "Erhaltene Anfragen",
   "Discount given": "Gewährter Rabatt",
   "No requests waiting.": "Keine offenen Anfragen.",
-  "Share your link where clients find you fully booked.": "Teilen Sie Ihren Link dort, wo Kunden sehen, dass Sie ausgebucht sind.",
   "Finish the steps above, then share your link.": "Erledigen Sie die Schritte oben und teilen Sie dann Ihren Link.",
   "Coming up": "Demnächst",
   "Confirmed appointments from your request page appear here and in your calendar feed (see Settings).": "Bestätigte Termine von Ihrer Anfrageseite erscheinen hier und in Ihrem Kalender-Abo (siehe Einstellungen).",
@@ -2179,7 +2289,6 @@ const __default = {
   "Your appointment at {salon}": "Ihr Termin bei {salon}",
   "Confirmed. The client’s page now shows it as confirmed.": "Bestätigt. Die Seite des Kunden zeigt den Termin jetzt als bestätigt.",
   "Declined. The client’s page now offers them another time.": "Abgelehnt. Die Seite des Kunden bietet jetzt einen anderen Termin an.",
-  "Marked as contacted.": "Als kontaktiert markiert.",
   "That time is already at capacity. Add free chairs in Quiet hours to confirm it, or decline it.": "Dieser Termin ist bereits voll belegt. Fügen Sie unter „Ruhige Zeiten“ freie Plätze hinzu, um ihn zu bestätigen, oder lehnen Sie ihn ab.",
   "That request was already answered.": "Diese Anfrage wurde bereits beantwortet.",
   "Service added.": "Leistung hinzugefügt.",
@@ -2196,16 +2305,13 @@ const __default = {
   "Password changed. Other devices have been logged out.": "Passwort geändert. Andere Geräte wurden abgemeldet.",
   "Noted. You will hear from us when it opens.": "Notiert. Wir melden uns, sobald es losgeht.",
   "Your account is ready. A few short steps and your request page is live.": "Ihr Konto ist bereit. Noch ein paar kurze Schritte, und Ihre Anfrageseite ist online.",
-  "Your services, upgrades and quiet hours are set up. Your request page is live.": "Ihre Leistungen, Upgrades und ruhigen Zeiten sind eingerichtet. Ihre Anfrageseite ist online.",
   "New calendar address created. The old one no longer works.": "Neue Kalenderadresse erstellt. Die alte funktioniert nicht mehr.",
   "Thank you! Your subscription becomes active as soon as the payment provider confirms it.": "Vielen Dank! Ihr Abonnement wird aktiv, sobald der Zahlungsanbieter es bestätigt.",
   "Welcome to the demo. Everything here is sample data you can change freely.": "Willkommen in der Demo. Alles hier sind Beispieldaten, die Sie frei ändern können.",
   "Declined": "Abgelehnt",
   "Expired": "Abgelaufen",
-  "Contacted": "Kontaktiert",
   "Request": "Anfrage",
   "Weekly view of your quiet hours": "Wochenansicht Ihrer ruhigen Zeiten",
-  "The times you usually have free chairs. Offers are placed only inside these hours, and never more at once than the chairs you list.": "Die Zeiten, in denen Sie meist freie Plätze haben. Angebote liegen nur in diesen Zeiten und nie mehr gleichzeitig, als Sie Plätze angeben.",
   "Add quiet hours": "Ruhige Zeiten hinzufügen",
   "Your quiet hours": "Ihre ruhigen Zeiten",
   "Day": "Tag",
@@ -2217,8 +2323,6 @@ const __default = {
   "{n} chairs": "{n} Plätze",
   "Start free beta": "Kostenlos in die Beta",
   "Try the live demo": "Live-Demo ausprobieren",
-  "Turn “fully booked” into a booked client.": "Machen Sie aus „ausgebucht“ eine Buchung.",
-  "When a client can’t get the time they wanted, {product} offers them a longer, upgraded appointment in your quiet hours, at your normal price. Your slow afternoons fill up and you never discount.": "Wenn Kunden ihre Wunschzeit nicht bekommen, bietet {product} ihnen einen längeren Termin mit Upgrade in Ihren ruhigen Zeiten an, zu Ihrem normalen Preis. Ihre ruhigen Nachmittage füllen sich, und Sie geben nie Rabatt.",
   "See how it works": "So funktioniert es",
   "Example: Saturday is fully booked when the client wanted 11:00. {product} offers Tuesday 13:30 instead: cut and finish plus deep conditioning, 60 minutes instead of 45, for the same {price}.": "Beispiel: Samstag ist ausgebucht, die Kundin wollte um 11:00 kommen. {product} bietet stattdessen Dienstag 13:30 an: Schneiden und Föhnen plus Intensiv-Pflegekur, 60 statt 45 Minuten, für dieselben {price}.",
   "Fully booked": "Ausgebucht",
@@ -2228,24 +2332,16 @@ const __default = {
   "same {price}": "gleicher Preis: {price}",
   "How it works": "So funktioniert es",
   "Share your link": "Link teilen",
-  "Put it where clients find you full: the “fully booked” message on your booking page, your Instagram bio, your auto-reply, a QR code at the desk.": "Dort, wo Kunden sehen, dass Sie voll sind: in der „Ausgebucht“-Meldung Ihrer Buchungsseite, in Ihrer Instagram-Bio, in Ihrer automatischen Antwort, als QR-Code am Empfang.",
-  "The client picks an upgrade": "Die Kundschaft wählt ein Upgrade",
-  "They choose the service they wanted and see up to three upgraded times in your quiet hours, in their own language. No account, no app.": "Sie wählt die gewünschte Leistung und sieht bis zu drei Termine mit Upgrade in Ihren ruhigen Zeiten, in ihrer eigenen Sprache. Ohne Konto, ohne App.",
   "You confirm": "Sie bestätigen",
-  "You get an email, confirm with one tap, and send the ready-made message by WhatsApp, text or email. Confirmed appointments appear in your calendar.": "Sie bekommen eine E-Mail, bestätigen mit einem Tippen und senden die fertige Nachricht per WhatsApp, SMS oder E-Mail. Bestätigte Termine erscheinen in Ihrem Kalender.",
   "Rules {product} never breaks": "Regeln, die {product} nie bricht",
   "Same price, every time": "Immer der gleiche Preis",
-  "The client pays exactly your listed price. {product} cannot create a discount, and the database refuses one even if someone tries.": "Kunden zahlen genau Ihren Listenpreis. {product} kann keinen Rabatt erzeugen, und die Datenbank lehnt ihn ab, selbst wenn es jemand versucht.",
   "Noticeably more care": "Spürbar mehr Pflege",
   "Every offer adds at least 30% more time, using upgrades you choose: a scalp massage, a treatment, a longer finish.": "Jedes Angebot bringt mindestens 30 % mehr Zeit, mit Upgrades Ihrer Wahl: eine Kopfhautmassage, eine Pflegekur, ein längeres Finish.",
   "Only in hours you choose": "Nur zu Zeiten, die Sie wählen",
   "Offers land only in the quiet hours you set, and never more at once than you have free chairs.": "Angebote landen nur in den ruhigen Zeiten, die Sie festlegen, und nie mehr gleichzeitig, als Sie freie Plätze haben.",
   "You stay in charge": "Sie behalten die Kontrolle",
   "Nothing is booked until you confirm it. Client details are deleted {days} days after the appointment.": "Nichts ist gebucht, bevor Sie es bestätigen. Kundendaten werden {days} Tage nach dem Termin gelöscht.",
-  "One account, three levels": "Ein Konto, drei Stufen",
-  "Start with one location. The next levels switch on as your business grows.": "Starten Sie mit einem Standort. Die nächsten Stufen kommen hinzu, wenn Ihr Geschäft wächst.",
   "Coming": "Demnächst",
-  "{product} turns “fully booked” into an upgraded booking in your quiet hours, at your normal price. Never a discount.": "{product} macht aus „ausgebucht“ eine Buchung mit Upgrade in Ihren ruhigen Zeiten, zu Ihrem normalen Preis. Nie mit Rabatt.",
   "Skip to content": "Zum Inhalt springen",
   "Privacy": "Datenschutz",
   "Terms": "Nutzungsbedingungen",
@@ -2259,7 +2355,6 @@ const __default = {
   "Please correct the highlighted field.": "Bitte korrigieren Sie das markierte Feld.",
   "Please correct the {n} highlighted fields.": "Bitte korrigieren Sie die {n} markierten Felder.",
   "Fully booked when you wanted to come in? Choose your service and we will offer you a calmer time with extra care included, at the same price.": "Zu Ihrer Wunschzeit ausgebucht? Wählen Sie Ihre Leistung, und wir bieten Ihnen eine ruhigere Zeit mit zusätzlicher Pflege an, zum gleichen Preis.",
-  "Prices are the salon’s standard prices. Upgraded appointments never cost more, or less.": "Die Preise sind die regulären Preise des Salons. Termine mit Upgrade kosten nie mehr und nie weniger.",
   "{salon} is not taking requests through this page yet.": "{salon} nimmt über diese Seite noch keine Anfragen an.",
   "Request an appointment": "Termin anfragen",
   "{salon} uses this to confirm your appointment. Please include the country code with a phone number, for example +44.": "{salon} nutzt dies, um Ihren Termin zu bestätigen. Bitte geben Sie bei einer Telefonnummer die Ländervorwahl an, zum Beispiel +49.",
@@ -2355,7 +2450,6 @@ const __default = {
   "Deletes your salon, services, requests and client details permanently. This cannot be undone.": "Löscht Ihren Salon, Ihre Leistungen, Anfragen und Kundendaten endgültig. Das lässt sich nicht rückgängig machen.",
   "Your password": "Ihr Passwort",
   "Delete account and all data": "Konto und alle Daten löschen",
-  "One account, three levels.": "Ein Konto, drei Stufen.",
   "Subscription": "Abonnement",
   "Subscribe: {price}": "Abonnieren: {price}",
   "Subscribe": "Abonnieren",
@@ -2372,7 +2466,6 @@ const __default = {
   "was {price}": "vorher {price}",
   "Upgrade {id} switched on": "Upgrade {id} eingeschaltet",
   "Upgrade {id} switched off": "Upgrade {id} ausgeschaltet",
-  "Each entry carries the fingerprint of the one before it, so a changed or deleted entry breaks the chain.": "Jeder Eintrag trägt den Fingerabdruck des vorherigen, sodass ein geänderter oder gelöschter Eintrag die Kette unterbricht.",
   "Chain broken at entry {id}. An entry was changed or removed outside the app.": "Kette bei Eintrag {id} unterbrochen. Ein Eintrag wurde außerhalb der App geändert oder entfernt.",
   "Latest fingerprint:": "Letzter Fingerabdruck:",
   "Free trial until {date}.": "Kostenlose Testphase bis {date}.",
@@ -2411,13 +2504,8 @@ const __default = {
   "Chain intact: {n} entry checked, none changed.": "Kette intakt: {n} Eintrag geprüft, keiner geändert.",
   "Chain intact: {n} entries checked, none changed.": "Kette intakt: {n} Einträge geprüft, keiner geändert.",
   "Booking page, “fully booked” message": "Buchungsseite, Meldung „ausgebucht“",
-  "Fully booked at the time you wanted? Get a longer, upgraded appointment at the same price: {url}": "Zu Ihrer Wunschzeit ausgebucht? Sichern Sie sich einen längeren Termin mit Upgrade zum gleichen Preis: {url}",
   "Instagram or Facebook bio": "Instagram- oder Facebook-Bio",
-  "Fully booked? Upgraded appointments, same price: {url}": "Ausgebucht? Termine mit Upgrade, gleicher Preis: {url}",
   "Auto-reply for messages": "Automatische Antwort auf Nachrichten",
-  "Thanks for your message! If we’re fully booked when you’d like to come, {salon} can offer you a calmer time with extra care included, at the same price. Pick one here: {url}": "Danke für Ihre Nachricht! Wenn wir zu Ihrer Wunschzeit ausgebucht sind, kann {salon} Ihnen eine ruhigere Zeit mit zusätzlicher Pflege anbieten, zum gleichen Preis. Hier auswählen: {url}",
-  "Fully booked? See upgraded times": "Ausgebucht? Termine mit Upgrade ansehen",
-  "Put your link wherever clients find you fully booked. Texts below are in the language of your request page: {language}.": "Platzieren Sie Ihren Link überall dort, wo Kunden sehen, dass Sie ausgebucht sind. Die Texte unten sind in der Sprache Ihrer Anfrageseite: {language}.",
   "Your link": "Ihr Link",
   "Copy link": "Link kopieren",
   "Open page": "Seite öffnen",
@@ -2432,7 +2520,6 @@ const __default = {
   "Paste this code into your website where clients see that you are fully booked.": "Fügen Sie diesen Code dort in Ihre Website ein, wo Kunden sehen, dass Sie ausgebucht sind.",
   "Copy code": "Code kopieren",
   "Fully booked?": "Ausgebucht?",
-  "Scan for a longer, upgraded appointment in a calmer hour, at the same price.": "Scannen Sie den Code für einen längeren Termin mit Upgrade zu einer ruhigeren Zeit, zum gleichen Preis.",
   "Print poster": "Plakat drucken",
   "Back": "Zurück",
   "Appointment canceled": "Termin abgesagt",
@@ -2462,7 +2549,6 @@ const __default = {
   "No blocked times.": "Keine gesperrten Zeiten.",
   "This block overlaps a reservation. Handle the reservation first.": "Diese Sperre überschneidet sich mit einer Reservierung. Bearbeiten Sie zuerst die Reservierung.",
   "Change appointment": "Termin ändern",
-  "Your current appointment stays reserved until you choose a new time. The salon must confirm the change.": "Ihr aktueller Termin bleibt reserviert, bis Sie eine neue Zeit wählen. Der Salon muss die Änderung bestätigen.",
   "Cancellation notice (minutes)": "Stornierungsfrist (Minuten)",
   "Request hold (hours)": "Reservierungsdauer der Anfrage (Stunden)",
   "Please contact the salon to change this appointment.": "Bitte kontaktieren Sie den Salon, um diesen Termin zu ändern.",
@@ -2484,9 +2570,127 @@ const __default = {
   "Booked value": "Buchungswert",
   "Booked value is not collected revenue. Mark completed services in Appointments.": "Der Buchungswert ist kein vereinnahmter Umsatz. Markieren Sie abgeschlossene Leistungen unter Termine.",
   "Completed service value": "Wert abgeschlossener Leistungen",
-  "Request hold: {hours} hours. Changes and cancellations close {minutes} minutes before the appointment.": "Reservierungsdauer: {hours} Stunden. Änderungen und Absagen sind bis {minutes} Minuten vor dem Termin möglich.",
   "Booking policy": "Buchungsregeln",
-  "Unanswered requests release their reserved time when the hold expires.": "Unbeantwortete Anfragen geben ihre reservierte Zeit nach Ablauf der Reservierungsdauer frei."
+  "Unanswered requests release their reserved time when the hold expires.": "Unbeantwortete Anfragen geben ihre reservierte Zeit nach Ablauf der Reservierungsdauer frei.",
+  "Connection unavailable.": "Verbindung nicht verfügbar.",
+  "Requests from the last 90 days": "Anfragen der letzten 90 Tage",
+  "Pilot": "Pilotphase",
+  "From waitlist": "Von der Warteliste",
+  "Connections": "Verbindungen",
+  "Completed service value excludes cancellations and no-shows. Payments are not tracked.": "Stornierungen und Nichterscheinen zählen nicht zum Wert erbrachter Leistungen. Zahlungen werden nicht erfasst.",
+  "Value per completed hour": "Wert je geleisteter Stunde",
+  "Extra minutes delivered": "Erbrachte Zusatzminuten",
+  "Referred elsewhere": "Weitergeleitet",
+  "Ranking": "Rangfolge",
+  "Completions raise priority. Declines, expirations and salon cancellations lower it. Client cancellations and no-shows are excluded.": "Erbrachte Leistungen erhöhen die Priorität. Ablehnungen, Fristablauf und Stornierungen durch den Salon senken sie. Kundenstornierungen und Nichterscheinen zählen nicht.",
+  "Missed": "Verpasst",
+  "Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.": "Relay verbindet Filialen. Nexus verbindet unabhängige Salons. Jede Verbindung gilt in eine Richtung.",
+  "Invite a salon": "Salon einladen",
+  "Salon code after /s/": "Salonkennung nach /s/",
+  "Review connection": "Verbindung prüfen",
+  "Awaiting approval": "Bestätigung ausstehend",
+  "Check service terms, existing connections and limits.": "Leistungsbedingungen, bestehende Verbindungen und Limits prüfen.",
+  "Cancel": "Abbrechen",
+  "Send a request to leave the waitlist. The salon still needs to confirm.": "Mit der Anfrage verlassen Sie die Warteliste. Der Salon muss noch bestätigen.",
+  "Leave the waitlist": "Warteliste verlassen",
+  "Only the receiving salon gets your contact details. The referring salon sees counts only.": "Nur der empfangende Salon erhält Ihre Kontaktdaten. Der vermittelnde Salon sieht nur Summen.",
+  "Up to three destinations per service and ten unanswered invitations at a time. Invitations expire after seven days. Either owner can disconnect without canceling existing appointments.": "Bis zu drei Ziele pro Leistung und zehn offene Einladungen gleichzeitig. Einladungen gelten sieben Tage. Beide Inhaber können die Verbindung trennen, ohne Termine abzusagen.",
+  "Block this salon? Its invitations are removed and it cannot invite you again until you unblock it.": "Diesen Salon blockieren? Seine Einladungen werden entfernt, und er kann Sie erst wieder einladen, wenn Sie die Blockierung aufheben.",
+  "Block salon": "Salon blockieren",
+  "Blocked salons": "Blockierte Salons",
+  "Unblock": "Blockierung aufheben",
+  "Each entry carries the fingerprint of the one before it, so changing or removing an earlier entry breaks the chain. Keep a copy of the latest fingerprint to notice if newer entries are removed.": "Jeder Eintrag trägt den Fingerabdruck des vorherigen, sodass ein geänderter oder entfernter früherer Eintrag die Kette unterbricht. Bewahren Sie eine Kopie des letzten Fingerabdrucks auf, um zu bemerken, ob neuere Einträge entfernt werden.",
+  "This log is signed, but this server is missing its secret key, so it cannot be checked.": "Dieses Protokoll ist signiert, aber diesem Server fehlt sein geheimer Schlüssel, daher kann es nicht geprüft werden.",
+  "Entries are signed with the server’s secret key, so they cannot be rewritten from the database alone.": "Die Einträge sind mit dem geheimen Schlüssel des Servers signiert und können nicht allein über die Datenbank umgeschrieben werden.",
+  "Entries written before signing was switched on are not signed yet. Your next change signs the log.": "Einträge von vor der Aktivierung der Signatur sind noch nicht signiert. Ihre nächste Änderung signiert das Protokoll.",
+  "Entries are not signed: this server has no secret key.": "Die Einträge sind nicht signiert: Dieser Server hat keinen geheimen Schlüssel.",
+  "Connection invitation sent": "Verbindungseinladung gesendet",
+  "Connection confirmed": "Verbindung bestätigt",
+  "Connection removed": "Verbindung entfernt",
+  "Salon blocked": "Salon blockiert",
+  "Salon unblocked": "Blockierung des Salons aufgehoben",
+  "Each opening of a page counts as one view.": "Jeder Aufruf einer Seite zählt als eine Ansicht.",
+  "Offer page views": "Aufrufe der Angebotsseite",
+  "Request already received": "Anfrage bereits eingegangen",
+  "Salon page views": "Aufrufe der Salonseite",
+  "The salon received your earlier request. You do not need to send it again.": "Der Salon hat Ihre vorherige Anfrage erhalten. Sie müssen sie nicht erneut senden.",
+  "Try a partner booking (English demo)": "Buchung bei einem Partner ausprobieren (Demo auf Englisch)",
+  "Canceled by": "Storniert von",
+  "Check that both services include the same work. Each salon chooses its own extra care.": "Prüfen Sie, ob beide Leistungen denselben Umfang haben. Jeder Salon wählt seine Extras selbst.",
+  "Choose only the same treatment under a different name. Check what is included before approving.": "Wählen Sie nur dieselbe Behandlung unter anderem Namen. Prüfen Sie den Umfang vor der Freigabe.",
+  "Sending a change releases your old time immediately. The new time needs confirmation.": "Beim Absenden wird der bisherige Termin sofort freigegeben. Der neue Termin muss bestätigt werden.",
+  "Held for up to {hours} hours or until the start, whichever comes first. After confirmation, allow {minutes} minutes for changes or cancellations.": "Der Termin bleibt höchstens {hours} Stunden bis längstens zum Beginn vorgemerkt. Nach Bestätigung gilt für Änderungen und Absagen eine Frist von {minutes} Minuten vor Beginn.",
+  "The service has changed. Review it before joining the waitlist.": "Die Leistung wurde geändert. Prüfen Sie sie vor dem Eintrag in die Warteliste.",
+  "Hair mask & extended styling": "Haarmaske und ausführliches Styling",
+  "Repair treatment & extended styling": "Aufbaupflege und ausführliches Styling",
+  "Hot towel treatment & beard oil": "Heißes Handtuch und Bartöl",
+  "Aftershave care": "Pflege nach der Rasur",
+  "Foot massage": "Fußmassage",
+  "Foot mask & massage": "Fußmaske und Massage",
+  "Brow styling": "Augenbrauen-Styling",
+  "Soothing aftercare": "Beruhigende Nachpflege",
+  "No matching window of {total}.": "Kein passendes Zeitfenster für {total}.",
+  "Listed value per hour": "Listenpreis je Stunde",
+  "Can be combined with other checked upgrades.": "Mit anderen markierten Extras kombinierbar.",
+  "Choose care that adds at least {pct}% to the service. Only combine treatments that can be delivered together.": "Wählen Sie Extras für mindestens {pct}% mehr Zeit. Kombinieren Sie nur Behandlungen, die zusammen möglich sind.",
+  "Review required. Edit and save the service before use.": "Prüfung erforderlich. Vor der Nutzung Leistung auswählen und speichern.",
+  "Each upgrade belongs only to the service above it. Untick a service to skip both.": "Jedes Extra gilt nur für die Leistung darüber. Entfernen Sie das Häkchen bei der Leistung, um beide auszulassen.",
+  "Count only staffed places with the right equipment. Overlapping windows share capacity.": "Zählen Sie nur Plätze mit verfügbarem Fachpersonal und passender Ausstattung. Überschneidungen teilen sich die Kapazität.",
+  "Hi {name}, this is {salon}. Please check your private waitlist link for {service} or reply to us. We still need to confirm the time.": "Hallo {name}, hier ist {salon}. Bitte prüfen Sie Ihren privaten Wartelistenlink für {service} oder antworten Sie uns. Wir müssen den Termin noch bestätigen.",
+  "Held until": "Vorgemerkt bis",
+  "Closing stops this client from requesting a time through this link. Continue?": "Nach dem Schließen kann über diesen Link kein Termin mehr angefragt werden. Fortfahren?",
+  "Close waitlist entry": "Wartelisteneintrag schließen",
+  "Saturday is full. Tuesday has room.": "Samstag ausgebucht. Dienstag noch Platz.",
+  "When the requested time is taken, send a {product} link. Offer extra care in a quiet hour at the usual price. You confirm each visit.": "Ist der Wunschtermin belegt, senden Sie einen Link von {product}. Bieten Sie in ruhigen Zeiten mehr Pflege zum üblichen Preis. Sie bestätigen jeden Termin selbst.",
+  "The client picks a time": "Die Kundschaft wählt einen Termin",
+  "Clients see the extra care, the finish time and the price. They can also wait for another opening.": "Die Kunden sehen Extra, Endzeit und Preis. Sie können auch auf einen anderen Termin warten.",
+  "{product} keeps the listed service price. You collect payment at the salon.": "{product} behält den Listenpreis bei. Sie kassieren im Salon.",
+  "None of these times work? Join the waitlist.": "Kein passender Termin? Auf die Warteliste setzen lassen.",
+  "No time is reserved. The salon will check the current price and availability with you.": "Es ist kein Termin reserviert. Der Salon stimmt den aktuellen Preis und die Verfügbarkeit mit Ihnen ab.",
+  "Finish by": "Ende bis",
+  "Changing currency keeps the same numbers. Check every menu price before confirming.": "Beim Währungswechsel bleiben die Zahlen gleich. Prüfen Sie vor der Bestätigung alle Preise.",
+  "Keep these amounts in {currency}.": "Diese Beträge in {currency} übernehmen.",
+  "Use whole amounts for this currency. Check all service prices first.": "Verwenden Sie für diese Währung ganze Beträge. Prüfen Sie zuerst alle Preise.",
+  "Reload the setup page to check which treatment goes with each service.": "Laden Sie die Einrichtungsseite neu und prüfen Sie, welche Pflege zu welcher Leistung gehört.",
+  "Calendar unavailable. No time was confirmed. Please try again.": "Kalender nicht verfügbar. Es wurde kein Termin bestätigt. Bitte erneut versuchen.",
+  "The calendar has changed. Check this time before confirming.": "Der Kalender hat sich geändert. Prüfen Sie den Termin vor der Bestätigung.",
+  "Use the private link and the same phone or email you gave the salon.": "Verwenden Sie den privaten Link und dieselbe Telefonnummer oder E-Mail-Adresse wie beim Salon.",
+  "This time is free. Use the regular booking process.": "Der Termin ist frei. Nutzen Sie die normale Buchung.",
+  "Confirm that the requested time is unavailable.": "Bestätigen Sie, dass der Wunschtermin belegt ist.",
+  "An invitation is active, recently used, or already issued for this enquiry.": "Eine Einladung ist aktiv, wurde kürzlich genutzt oder für diese Anfrage bereits ausgestellt.",
+  "Resolve open visits and referral fees before deleting this account.": "Klären Sie offene Termine und Provisionen vor dem Löschen des Kontos.",
+  "Referral fees": "Vermittlungsprovisionen",
+  "Only completed Nexus visits earn a fee. Pay the other salon directly. Only the referring owner can acknowledge receipt.": "Nur abgeschlossene Nexus-Termine bringen eine Provision. Zahlen Sie direkt an den anderen Salon. Nur der vermittelnde Inhaber kann den Eingang bestätigen.",
+  "Relay matches price and duration. Nexus can offer a longer service or a lower listed price. Verify the work, currency and time zone.": "Bei Relay sind Preis und Dauer gleich. Nexus erlaubt längere Leistungen oder niedrigere Listenpreise. Prüfen Sie Leistung, Währung und Zeitzone.",
+  "Due to you": "Ihre Forderung",
+  "You owe": "Zu zahlen",
+  "I received this payment.": "Ich habe die Zahlung erhalten.",
+  "Invite a new location": "Neuen Standort einladen",
+  "Share a private introduction with one owner. Both owners must still approve each service.": "Senden Sie den privaten Link an einen Inhaber. Beide müssen jede Leistung noch bestätigen.",
+  "Create private link": "Privaten Link erstellen",
+  "Introduce your salon to this owner. No services or client details are shared automatically.": "Stellen Sie diesem Inhaber Ihren Salon vor. Leistungen und Kundendaten werden nicht automatisch geteilt.",
+  "Introduce my salon": "Meinen Salon vorstellen",
+  "This public page is for the waitlist. Extra care requires a private invitation.": "Diese öffentliche Seite ist die Warteliste. Zusätzliche Pflege erfordert eine private Einladung.",
+  "Missed booking": "Wunschtermin belegt",
+  "Private invitation": "Private Einladung",
+  "Send only to this client. One request within 24 hours. Use the same phone or email.": "Nur an diesen Kunden senden. Eine Anfrage innerhalb von 24 Stunden mit derselben Telefonnummer oder E-Mail-Adresse.",
+  "Your requested time was taken. See other times with extra care at the listed price. {url}": "Ihr Wunschtermin war belegt. Hier finden Sie andere Zeiten mit zusätzlicher Pflege zum Listenpreis. {url}",
+  "Requested time": "Wunschtermin",
+  "Offer extra care only after a missed booking. The same contact can use one invitation per salon in 30 days.": "Bieten Sie zusätzliche Pflege nur bei belegtem Wunschtermin an. Pro Kontakt und Salon ist eine Einladung in 30 Tagen möglich.",
+  "Google Calendar checks this time and records confirmed visits.": "Google Calendar prüft den Termin und trägt bestätigte Besuche ein.",
+  "Check your main calendar first.": "Prüfen Sie zuerst Ihren Hauptkalender.",
+  "One connected calendar reserves one resource. Confirm in RRN. Check external changes here.": "Ein verbundener Kalender reserviert eine Ressource. Bestätigen Sie in RRN. Prüfen Sie externe Änderungen hier.",
+  "Check calendar": "Kalender prüfen",
+  "Connection ID": "Verbindungs-ID",
+  "Check staff and equipment. A connected calendar is updated on confirmation.": "Prüfen Sie Personal und Ausstattung. Der verbundene Kalender wird bei Bestätigung aktualisiert.",
+  "Create a private invitation for the missed time. Public links only open the waitlist.": "Erstellen Sie eine private Einladung für den belegten Termin. Öffentliche Links öffnen nur die Warteliste.",
+  "Private offers use a coded contact match for 30 days. Connected calendars receive the visit reference and times only.": "Private Angebote verwenden 30 Tage lang einen codierten Kontaktabgleich. Verbundene Kalender erhalten nur Terminzeiten und Referenz.",
+  "The partner pays a referral fee after your visit. Your price includes no surcharge.": "Der Partner zahlt nach Ihrem Besuch eine Provision. Für Sie fällt kein Aufpreis an.",
+  "Other locations at this price or less": "Andere Standorte zum gleichen oder niedrigeren Preis",
+  "Check our services or join the waitlist. {url}": "Leistungen ansehen oder auf die Warteliste setzen lassen. {url}",
+  "Join the waitlist at {salon}. {url}": "Warteliste von {salon}. {url}",
+  "Public waitlist · {language}": "Öffentliche Warteliste · {language}",
+  "Join the waitlist for {service} at {salon} · {price}. {url}": "Warteliste für {service} bei {salon} · {price}. {url}",
 };
 return { default: __default };
 })();
@@ -2552,14 +2756,11 @@ const __default = {
   "When one location is full, route the client to your location or sister brand that has room, at the same price.": "Quand un établissement est complet, orientez le client vers celui de vos établissements ou de vos marques sœurs qui a de la place, au même prix.",
   "Everything in Reflow": "Tout Reflow",
   "Overflow routed between your locations": "Demandes en surplus réparties entre vos établissements",
-  "One view across all locations": "Une vue unique sur tous les établissements",
-  "Opens with the first multi-location salon": "Ouvre avec le premier salon multi-établissements",
   "Partner network": "Réseau de partenaires",
   "Share overflow with trusted partner businesses. Priority is earned through reliability, never bought.": "Partagez le surplus avec des partenaires de confiance. La priorité se gagne par la fiabilité, elle ne s’achète jamais.",
   "Everything in Relay": "Tout Relay",
   "Overflow shared with partner businesses": "Surplus partagé avec des partenaires",
   "Trust-based priority": "Priorité fondée sur la confiance",
-  "Later": "Plus tard",
   "This page does not exist.": "Cette page n’existe pas.",
   "That user does not exist.": "Cet utilisateur n’existe pas.",
   "Create your own account": "Créez votre propre compte",
@@ -2658,7 +2859,6 @@ const __default = {
   "Highlights": "Mèches",
   "Deep conditioning treatment": "Soin profond",
   "Scalp massage": "Massage du cuir chevelu",
-  "Gloss treatment": "Soin gloss",
   "Extended styling": "Coiffage prolongé",
   "Barbershop": "Barbier",
   "Haircut": "Coupe",
@@ -2666,8 +2866,6 @@ const __default = {
   "Haircut & beard": "Coupe & barbe",
   "Hot towel shave": "Rasage à la serviette chaude",
   "Hot towel treatment": "Soin serviette chaude",
-  "Beard oil treatment": "Soin à l’huile à barbe",
-  "Face mask": "Masque visage",
   "Nail studio": "Onglerie",
   "Gel manicure": "Manucure gel",
   "Classic manicure": "Manucure classique",
@@ -2675,8 +2873,6 @@ const __default = {
   "Gel pedicure": "Pédicure gel",
   "Hand massage": "Massage des mains",
   "Paraffin treatment": "Soin à la paraffine",
-  "Cuticle care": "Soin des cuticules",
-  "Nail art accent": "Touche de nail art",
   "Beauty & spa": "Institut & spa",
   "Classic facial": "Soin du visage classique",
   "Relaxing massage": "Massage relaxant",
@@ -2740,7 +2936,6 @@ const __default = {
   "No services yet. Start from a template, or add the ones clients most often find fully booked.": "Aucune prestation pour l’instant. Partez d’un modèle ou ajoutez celles pour lesquelles vous êtes le plus souvent complet.",
   "Can be added to": "Peut s’ajouter à",
   "All services": "Toutes les prestations",
-  "Extra care you can give when a chair is free: a scalp massage, a treatment, a longer finish. Each offer combines the fewest upgrades needed to add at least {pct}% more time.": "Un soin en plus que vous pouvez offrir quand une place est libre : un massage du cuir chevelu, un soin, un coiffage plus long. Chaque offre combine le moins d’extras possible pour ajouter au moins {pct} % de temps.",
   "Add an upgrade": "Ajouter un extra",
   "Add upgrade": "Ajouter l’extra",
   "Your upgrades": "Vos extras",
@@ -2755,10 +2950,7 @@ const __default = {
   "Pick the closest salon type. You will see its usual services and upgrades, enter your own prices, and can change everything later.": "Choisissez le type de salon le plus proche. Vous verrez ses prestations et extras habituels, saisirez vos propres prix et pourrez tout modifier plus tard.",
   "Or add services one by one": "Ou ajoutez les prestations une par une",
   "Untick what you do not offer, adjust names and minutes, and enter your prices. Clients always pay exactly these prices.": "Décochez ce que vous ne proposez pas, ajustez les noms et les durées, puis saisissez vos prix. Vos clients paient toujours exactement ces prix.",
-  "Offer": "Proposer",
-  "Extra care added to an offer so that it lasts at least {pct}% longer.": "Un soin ajouté à une offre pour qu’elle dure au moins {pct} % de plus.",
   "Quiet hours": "Heures creuses",
-  "When do you usually have a free chair? You can add more times later.": "Quand avez-vous habituellement une place libre ? Vous pourrez ajouter d’autres horaires plus tard.",
   "Days": "Jours",
   "From": "De",
   "Until": "À",
@@ -2766,7 +2958,6 @@ const __default = {
   "Text message": "SMS",
   "Details erased": "Données effacées",
   "Hi {name}, your appointment at {salon} is confirmed: {date} at {time}. {what} ({length}) for {price}, your usual price. Reference {ref}.": "Bonjour {name}, votre rendez-vous chez {salon} est confirmé : {date} à {time}. {what} ({length}) pour {price}, votre prix habituel. Référence {ref}.",
-  "Hi {name}, this is {salon}. A place has opened up for {service}:": "Bonjour {name}, ici {salon}. Une place s’est libérée pour {service} :",
   "Waitlist": "Liste d’attente",
   "Waiting for you": "En attente de votre réponse",
   "standard price": "prix habituel",
@@ -2776,12 +2967,7 @@ const __default = {
   "Message for the client": "Message pour le client",
   "Copy message": "Copier le message",
   "Reference {ref}, received {date}": "Référence {ref}, reçue le {date}",
-  "Mark as contacted": "Marquer comme contacté",
-  "Visits to your page": "Visites de votre page",
-  "Saw upgraded times": "Ont vu des créneaux enrichis",
-  "Sent a request": "Ont envoyé une demande",
   "Last 30 days": "30 derniers jours",
-  "{pct}% of the step before": "{pct} % de l’étape précédente",
   "Joined the waitlist: {n}. Times no upgraded slot was free: {m}.": "Inscriptions sur liste d’attente : {n}. Aucun créneau enrichi libre : {m} fois.",
   "Add the services clients book": "Ajoutez les prestations que vos clients réservent",
   "Pick your salon type and enter your prices": "Choisissez votre type de salon et saisissez vos prix",
@@ -2795,7 +2981,6 @@ const __default = {
   "Requests received": "Demandes reçues",
   "Discount given": "Remises accordées",
   "No requests waiting.": "Aucune demande en attente.",
-  "Share your link where clients find you fully booked.": "Partagez votre lien là où vos clients voient que vous êtes complet.",
   "Finish the steps above, then share your link.": "Terminez les étapes ci-dessus, puis partagez votre lien.",
   "Coming up": "À venir",
   "Confirmed appointments from your request page appear here and in your calendar feed (see Settings).": "Les rendez-vous confirmés depuis votre page de demande apparaissent ici et dans votre flux de calendrier (voir Paramètres).",
@@ -2805,7 +2990,6 @@ const __default = {
   "Your appointment at {salon}": "Votre rendez-vous chez {salon}",
   "Confirmed. The client’s page now shows it as confirmed.": "Confirmé. La page du client l’affiche désormais comme confirmé.",
   "Declined. The client’s page now offers them another time.": "Refusé. La page du client lui propose désormais un autre horaire.",
-  "Marked as contacted.": "Marqué comme contacté.",
   "That time is already at capacity. Add free chairs in Quiet hours to confirm it, or decline it.": "Ce créneau est déjà complet. Ajoutez des places libres dans Heures creuses pour le confirmer, ou refusez-le.",
   "That request was already answered.": "Cette demande a déjà été traitée.",
   "Service added.": "Prestation ajoutée.",
@@ -2822,16 +3006,13 @@ const __default = {
   "Password changed. Other devices have been logged out.": "Mot de passe modifié. Les autres appareils ont été déconnectés.",
   "Noted. You will hear from us when it opens.": "C’est noté. Nous vous préviendrons à l’ouverture.",
   "Your account is ready. A few short steps and your request page is live.": "Votre compte est prêt. Encore quelques étapes rapides et votre page de demande est en ligne.",
-  "Your services, upgrades and quiet hours are set up. Your request page is live.": "Vos prestations, extras et heures creuses sont configurés. Votre page de demande est en ligne.",
   "New calendar address created. The old one no longer works.": "Nouvelle adresse de calendrier créée. L’ancienne ne fonctionne plus.",
   "Thank you! Your subscription becomes active as soon as the payment provider confirms it.": "Merci ! Votre abonnement sera actif dès que le prestataire de paiement l’aura confirmé.",
   "Welcome to the demo. Everything here is sample data you can change freely.": "Bienvenue dans la démonstration. Tout ici est fictif et vous pouvez le modifier librement.",
   "Declined": "Refusé",
   "Expired": "Expiré",
-  "Contacted": "Contacté",
   "Request": "Demande",
   "Weekly view of your quiet hours": "Vue hebdomadaire de vos heures creuses",
-  "The times you usually have free chairs. Offers are placed only inside these hours, and never more at once than the chairs you list.": "Les horaires où vous avez habituellement des places libres. Les offres ne sont placées que dans ces horaires, et jamais plus à la fois que le nombre de places indiqué.",
   "Add quiet hours": "Ajouter des heures creuses",
   "Your quiet hours": "Vos heures creuses",
   "Day": "Jour",
@@ -2843,8 +3024,6 @@ const __default = {
   "{n} chairs": "{n} places",
   "Start free beta": "Commencer la bêta gratuite",
   "Try the live demo": "Essayer la démo",
-  "Turn “fully booked” into a booked client.": "Transformez « complet » en client réservé.",
-  "When a client can’t get the time they wanted, {product} offers them a longer, upgraded appointment in your quiet hours, at your normal price. Your slow afternoons fill up and you never discount.": "Quand un client n’obtient pas l’horaire souhaité, {product} lui propose un rendez-vous plus long et enrichi pendant vos heures creuses, à votre prix normal. Vos après-midi calmes se remplissent, sans jamais brader vos prix.",
   "See how it works": "Voir comment ça marche",
   "Example: Saturday is fully booked when the client wanted 11:00. {product} offers Tuesday 13:30 instead: cut and finish plus deep conditioning, 60 minutes instead of 45, for the same {price}.": "Exemple : samedi est complet alors que la cliente voulait 11:00. {product} propose mardi 13:30 à la place : coupe et brushing plus soin profond, 60 minutes au lieu de 45, pour les mêmes {price}.",
   "Fully booked": "Complet",
@@ -2854,24 +3033,16 @@ const __default = {
   "same {price}": "même prix : {price}",
   "How it works": "Comment ça marche",
   "Share your link": "Partagez votre lien",
-  "Put it where clients find you full: the “fully booked” message on your booking page, your Instagram bio, your auto-reply, a QR code at the desk.": "Là où vos clients vous trouvent complet : le message « complet » de votre page de réservation, votre bio Instagram, votre réponse automatique, un QR code à l’accueil.",
-  "The client picks an upgrade": "Le client choisit un rendez-vous enrichi",
-  "They choose the service they wanted and see up to three upgraded times in your quiet hours, in their own language. No account, no app.": "Il choisit la prestation souhaitée et voit jusqu’à trois créneaux enrichis pendant vos heures creuses, dans sa propre langue. Sans compte, sans appli.",
   "You confirm": "Vous confirmez",
-  "You get an email, confirm with one tap, and send the ready-made message by WhatsApp, text or email. Confirmed appointments appear in your calendar.": "Vous recevez un e-mail, confirmez d’un geste et envoyez le message tout prêt par WhatsApp, SMS ou e-mail. Les rendez-vous confirmés apparaissent dans votre calendrier.",
   "Rules {product} never breaks": "Les règles que {product} ne transgresse jamais",
   "Same price, every time": "Toujours le même prix",
-  "The client pays exactly your listed price. {product} cannot create a discount, and the database refuses one even if someone tries.": "Le client paie exactement votre prix affiché. {product} ne peut pas créer de remise, et la base de données la refuse même si quelqu’un essaie.",
   "Noticeably more care": "Nettement plus de soin",
   "Every offer adds at least 30% more time, using upgrades you choose: a scalp massage, a treatment, a longer finish.": "Chaque offre ajoute au moins 30 % de temps, avec des extras que vous choisissez : un massage du cuir chevelu, un soin, un coiffage plus long.",
   "Only in hours you choose": "Uniquement aux heures que vous choisissez",
   "Offers land only in the quiet hours you set, and never more at once than you have free chairs.": "Les offres ne tombent que dans les heures creuses que vous définissez, et jamais plus à la fois que vous n’avez de places libres.",
   "You stay in charge": "Vous gardez la main",
   "Nothing is booked until you confirm it. Client details are deleted {days} days after the appointment.": "Rien n’est réservé tant que vous ne l’avez pas confirmé. Les données des clients sont supprimées {days} jours après le rendez-vous.",
-  "One account, three levels": "Un compte, trois niveaux",
-  "Start with one location. The next levels switch on as your business grows.": "Commencez avec un établissement. Les niveaux suivants s’activent à mesure que votre activité grandit.",
   "Coming": "Bientôt",
-  "{product} turns “fully booked” into an upgraded booking in your quiet hours, at your normal price. Never a discount.": "{product} transforme « complet » en réservation enrichie pendant vos heures creuses, à votre prix normal. Jamais de remise.",
   "Skip to content": "Aller au contenu",
   "Privacy": "Confidentialité",
   "Terms": "Conditions",
@@ -2885,7 +3056,6 @@ const __default = {
   "Please correct the highlighted field.": "Veuillez corriger le champ signalé.",
   "Please correct the {n} highlighted fields.": "Veuillez corriger les {n} champs signalés.",
   "Fully booked when you wanted to come in? Choose your service and we will offer you a calmer time with extra care included, at the same price.": "C’est complet à l’horaire souhaité ? Choisissez votre prestation et nous vous proposerons un moment plus calme, avec un soin en plus, au même prix.",
-  "Prices are the salon’s standard prices. Upgraded appointments never cost more, or less.": "Les prix sont les prix habituels du salon. Un rendez-vous enrichi ne coûte jamais plus, ni moins.",
   "{salon} is not taking requests through this page yet.": "{salon} ne prend pas encore de demandes via cette page.",
   "Request an appointment": "Demander un rendez-vous",
   "{salon} uses this to confirm your appointment. Please include the country code with a phone number, for example +44.": "{salon} s’en sert pour confirmer votre rendez-vous. Pour un numéro de téléphone, indiquez l’indicatif du pays, par exemple +33.",
@@ -2981,7 +3151,6 @@ const __default = {
   "Deletes your salon, services, requests and client details permanently. This cannot be undone.": "Supprime définitivement votre salon, vos prestations, vos demandes et les données de vos clients. Cette action est irréversible.",
   "Your password": "Votre mot de passe",
   "Delete account and all data": "Supprimer le compte et toutes les données",
-  "One account, three levels.": "Un compte, trois niveaux.",
   "Subscription": "Abonnement",
   "Subscribe: {price}": "S’abonner : {price}",
   "Subscribe": "S’abonner",
@@ -2998,7 +3167,6 @@ const __default = {
   "was {price}": "auparavant {price}",
   "Upgrade {id} switched on": "Extra {id} activé",
   "Upgrade {id} switched off": "Extra {id} désactivé",
-  "Each entry carries the fingerprint of the one before it, so a changed or deleted entry breaks the chain.": "Chaque entrée porte l’empreinte de la précédente : une entrée modifiée ou supprimée rompt la chaîne.",
   "Chain broken at entry {id}. An entry was changed or removed outside the app.": "Chaîne rompue à l’entrée {id}. Une entrée a été modifiée ou supprimée en dehors de l’application.",
   "Latest fingerprint:": "Dernière empreinte :",
   "Free trial until {date}.": "Essai gratuit jusqu’au {date}.",
@@ -3037,13 +3205,8 @@ const __default = {
   "Chain intact: {n} entry checked, none changed.": "Chaîne intacte : {n} entrée vérifiée, aucune modifiée.",
   "Chain intact: {n} entries checked, none changed.": "Chaîne intacte : {n} entrées vérifiées, aucune modifiée.",
   "Booking page, “fully booked” message": "Page de réservation, message « complet »",
-  "Fully booked at the time you wanted? Get a longer, upgraded appointment at the same price: {url}": "Complet à l’horaire souhaité ? Obtenez un rendez-vous plus long et enrichi, au même prix : {url}",
   "Instagram or Facebook bio": "Bio Instagram ou Facebook",
-  "Fully booked? Upgraded appointments, same price: {url}": "Complet ? Rendez-vous enrichis, même prix : {url}",
   "Auto-reply for messages": "Réponse automatique aux messages",
-  "Thanks for your message! If we’re fully booked when you’d like to come, {salon} can offer you a calmer time with extra care included, at the same price. Pick one here: {url}": "Merci pour votre message ! Si nous sommes complets au moment où vous souhaitez venir, {salon} peut vous proposer un moment plus calme avec un soin en plus, au même prix. Choisissez ici : {url}",
-  "Fully booked? See upgraded times": "Complet ? Voir les créneaux enrichis",
-  "Put your link wherever clients find you fully booked. Texts below are in the language of your request page: {language}.": "Placez votre lien partout où vos clients voient que vous êtes complet. Les textes ci-dessous sont dans la langue de votre page de demande : {language}.",
   "Your link": "Votre lien",
   "Copy link": "Copier le lien",
   "Open page": "Ouvrir la page",
@@ -3058,7 +3221,6 @@ const __default = {
   "Paste this code into your website where clients see that you are fully booked.": "Collez ce code sur votre site, là où vos clients voient que vous êtes complet.",
   "Copy code": "Copier le code",
   "Fully booked?": "Complet ?",
-  "Scan for a longer, upgraded appointment in a calmer hour, at the same price.": "Scannez pour un rendez-vous plus long et enrichi, à une heure plus calme, au même prix.",
   "Print poster": "Imprimer l’affiche",
   "Back": "Retour",
   "Appointment canceled": "Rendez-vous annulé",
@@ -3088,7 +3250,6 @@ const __default = {
   "No blocked times.": "Aucun créneau bloqué.",
   "This block overlaps a reservation. Handle the reservation first.": "Ce blocage chevauche une réservation. Traitez d’abord la réservation.",
   "Change appointment": "Modifier le rendez-vous",
-  "Your current appointment stays reserved until you choose a new time. The salon must confirm the change.": "Votre rendez-vous actuel reste réservé jusqu’au choix d’un nouvel horaire. Le salon doit confirmer la modification.",
   "Cancellation notice (minutes)": "Délai d’annulation (minutes)",
   "Request hold (hours)": "Durée de maintien de la demande (heures)",
   "Please contact the salon to change this appointment.": "Veuillez contacter le salon pour modifier ce rendez-vous.",
@@ -3110,9 +3271,127 @@ const __default = {
   "Booked value": "Valeur réservée",
   "Booked value is not collected revenue. Mark completed services in Appointments.": "La valeur réservée ne correspond pas aux recettes encaissées. Marquez les prestations terminées dans Rendez-vous.",
   "Completed service value": "Valeur des prestations terminées",
-  "Request hold: {hours} hours. Changes and cancellations close {minutes} minutes before the appointment.": "Maintien de la demande : {hours} heures. Les modifications et annulations ferment {minutes} minutes avant le rendez-vous.",
   "Booking policy": "Conditions de réservation",
-  "Unanswered requests release their reserved time when the hold expires.": "Les demandes sans réponse libèrent leur créneau à l’expiration du délai de maintien."
+  "Unanswered requests release their reserved time when the hold expires.": "Les demandes sans réponse libèrent leur créneau à l’expiration du délai de maintien.",
+  "Connection unavailable.": "Connexion indisponible.",
+  "Requests from the last 90 days": "Demandes des 90 derniers jours",
+  "Pilot": "Phase pilote",
+  "From waitlist": "Depuis la liste d’attente",
+  "Connections": "Connexions",
+  "Completed service value excludes cancellations and no-shows. Payments are not tracked.": "Les annulations et absences sont exclues de la valeur des prestations réalisées. Les paiements ne sont pas suivis.",
+  "Value per completed hour": "Valeur par heure réalisée",
+  "Extra minutes delivered": "Minutes supplémentaires réalisées",
+  "Referred elsewhere": "Demandes orientées ailleurs",
+  "Ranking": "Classement",
+  "Completions raise priority. Declines, expirations and salon cancellations lower it. Client cancellations and no-shows are excluded.": "Les prestations réalisées augmentent la priorité. Refus, expirations et annulations par le salon la réduisent. Annulations par le client et absences sont exclues.",
+  "Missed": "Manquées",
+  "Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.": "Relay relie des établissements du même groupe. Nexus relie des salons indépendants. Chaque connexion fonctionne dans un sens.",
+  "Invite a salon": "Inviter un salon",
+  "Salon code after /s/": "Code du salon après /s/",
+  "Review connection": "Vérifier la connexion",
+  "Awaiting approval": "En attente d’accord",
+  "Check service terms, existing connections and limits.": "Vérifiez les conditions de la prestation, les connexions et les limites.",
+  "Cancel": "Annuler",
+  "Send a request to leave the waitlist. The salon still needs to confirm.": "Envoyez une demande pour quitter la liste d’attente. Le salon doit encore confirmer.",
+  "Leave the waitlist": "Quitter la liste d’attente",
+  "Only the receiving salon gets your contact details. The referring salon sees counts only.": "Seul le salon destinataire reçoit vos coordonnées. Le salon d’origine voit uniquement les totaux.",
+  "Up to three destinations per service and ten unanswered invitations at a time. Invitations expire after seven days. Either owner can disconnect without canceling existing appointments.": "Trois destinations maximum par prestation et dix invitations sans réponse à la fois. Les invitations expirent après sept jours. Chaque propriétaire peut se déconnecter sans annuler les rendez-vous existants.",
+  "Block this salon? Its invitations are removed and it cannot invite you again until you unblock it.": "Bloquer ce salon ? Ses invitations sont supprimées et il ne pourra plus vous inviter tant que vous ne l’aurez pas débloqué.",
+  "Block salon": "Bloquer le salon",
+  "Blocked salons": "Salons bloqués",
+  "Unblock": "Débloquer",
+  "Each entry carries the fingerprint of the one before it, so changing or removing an earlier entry breaks the chain. Keep a copy of the latest fingerprint to notice if newer entries are removed.": "Chaque entrée porte l’empreinte de la précédente : modifier ou supprimer une entrée antérieure rompt la chaîne. Gardez une copie de la dernière empreinte pour remarquer si des entrées plus récentes sont supprimées.",
+  "This log is signed, but this server is missing its secret key, so it cannot be checked.": "Ce journal est signé, mais la clé secrète de ce serveur est absente : il ne peut donc pas être vérifié.",
+  "Entries are signed with the server’s secret key, so they cannot be rewritten from the database alone.": "Les entrées sont signées avec la clé secrète du serveur : elles ne peuvent pas être réécrites depuis la seule base de données.",
+  "Entries written before signing was switched on are not signed yet. Your next change signs the log.": "Les entrées écrites avant l’activation de la signature ne sont pas encore signées. Votre prochaine modification signe le journal.",
+  "Entries are not signed: this server has no secret key.": "Les entrées ne sont pas signées : ce serveur n’a pas de clé secrète.",
+  "Connection invitation sent": "Invitation de connexion envoyée",
+  "Connection confirmed": "Connexion confirmée",
+  "Connection removed": "Connexion supprimée",
+  "Salon blocked": "Salon bloqué",
+  "Salon unblocked": "Salon débloqué",
+  "Each opening of a page counts as one view.": "Chaque ouverture d’une page compte pour une vue.",
+  "Offer page views": "Vues de la page des offres",
+  "Request already received": "Demande déjà reçue",
+  "Salon page views": "Vues de la page du salon",
+  "The salon received your earlier request. You do not need to send it again.": "Le salon a bien reçu votre première demande. Vous n’avez pas besoin de la renvoyer.",
+  "Try a partner booking (English demo)": "Essayer une réservation chez un partenaire (démo en anglais)",
+  "Canceled by": "Annulé par",
+  "Check that both services include the same work. Each salon chooses its own extra care.": "Vérifiez que les deux prestations comprennent les mêmes soins. Chaque salon choisit ses propres extras.",
+  "Choose only the same treatment under a different name. Check what is included before approving.": "Choisissez uniquement le même soin sous un autre nom. Vérifiez ce qui est inclus avant de valider.",
+  "Sending a change releases your old time immediately. The new time needs confirmation.": "Dès l’envoi, votre ancien créneau est libéré. Le nouveau doit être confirmé.",
+  "Held for up to {hours} hours or until the start, whichever comes first. After confirmation, allow {minutes} minutes for changes or cancellations.": "Créneau bloqué au maximum {hours} heures et au plus tard jusqu’au début du rendez-vous. Après confirmation, prévoyez un préavis de {minutes} minutes pour modifier ou annuler.",
+  "The service has changed. Review it before joining the waitlist.": "La prestation a changé. Vérifiez-la avant de rejoindre la liste d’attente.",
+  "Hair mask & extended styling": "Masque capillaire et coiffage prolongé",
+  "Repair treatment & extended styling": "Soin réparateur et coiffage prolongé",
+  "Hot towel treatment & beard oil": "Serviette chaude et huile à barbe",
+  "Aftershave care": "Soin après-rasage",
+  "Foot massage": "Massage des pieds",
+  "Foot mask & massage": "Masque et massage des pieds",
+  "Brow styling": "Mise en forme des sourcils",
+  "Soothing aftercare": "Soin apaisant après la séance",
+  "No matching window of {total}.": "Aucun créneau adapté de {total}.",
+  "Listed value per hour": "Valeur horaire au tarif affiché",
+  "Can be combined with other checked upgrades.": "Peut être combiné avec les autres extras cochés.",
+  "Choose care that adds at least {pct}% to the service. Only combine treatments that can be delivered together.": "Choisissez des soins qui prolongent la prestation d’au moins {pct}%. Associez uniquement des soins compatibles.",
+  "Review required. Edit and save the service before use.": "Vérification requise. Sélectionnez et enregistrez la prestation avant utilisation.",
+  "Each upgrade belongs only to the service above it. Untick a service to skip both.": "Chaque extra est réservé à la prestation juste au-dessus. Décochez la prestation pour ignorer les deux.",
+  "Count only staffed places with the right equipment. Overlapping windows share capacity.": "Comptez uniquement les postes équipés avec du personnel qualifié disponible. Les créneaux qui se chevauchent partagent la capacité.",
+  "Hi {name}, this is {salon}. Please check your private waitlist link for {service} or reply to us. We still need to confirm the time.": "Bonjour {name}, ici {salon}. Consultez votre lien privé de liste d’attente pour {service} ou répondez-nous. Nous devons encore confirmer l’horaire.",
+  "Held until": "Créneau bloqué jusqu’au",
+  "Closing stops this client from requesting a time through this link. Continue?": "Une fois la demande close, ce lien ne permettra plus de demander un créneau. Continuer ?",
+  "Close waitlist entry": "Clore la demande en attente",
+  "Saturday is full. Tuesday has room.": "Samedi complet. Mardi, des places libres.",
+  "When the requested time is taken, send a {product} link. Offer extra care in a quiet hour at the usual price. You confirm each visit.": "Si le créneau souhaité est pris, envoyez un lien {product}. Proposez un soin supplémentaire en heure creuse au tarif habituel. Vous confirmez chaque visite.",
+  "The client picks a time": "Le client choisit un créneau",
+  "Clients see the extra care, the finish time and the price. They can also wait for another opening.": "Les clients voient le soin inclus, l’heure de fin et le tarif. Ils peuvent aussi attendre un autre créneau.",
+  "{product} keeps the listed service price. You collect payment at the salon.": "{product} conserve le tarif affiché. Vous encaissez au salon.",
+  "None of these times work? Join the waitlist.": "Aucun horaire ne convient ? Rejoignez la liste d’attente.",
+  "No time is reserved. The salon will check the current price and availability with you.": "Aucun créneau n’est réservé. Le salon vérifiera avec vous le tarif en vigueur et les disponibilités.",
+  "Finish by": "Fin au plus tard",
+  "Changing currency keeps the same numbers. Check every menu price before confirming.": "Le changement de devise conserve les montants tels quels. Vérifiez chaque tarif avant de confirmer.",
+  "Keep these amounts in {currency}.": "Conserver ces montants en {currency}.",
+  "Use whole amounts for this currency. Check all service prices first.": "Utilisez des montants entiers pour cette devise. Vérifiez d’abord tous les tarifs.",
+  "Reload the setup page to check which treatment goes with each service.": "Rechargez la page de configuration pour vérifier le soin associé à chaque prestation.",
+  "Calendar unavailable. No time was confirmed. Please try again.": "Calendrier indisponible. Aucun créneau confirmé. Réessayez.",
+  "The calendar has changed. Check this time before confirming.": "Le calendrier a changé. Vérifiez le créneau avant de confirmer.",
+  "Use the private link and the same phone or email you gave the salon.": "Utilisez le lien privé et le même téléphone ou e-mail que celui donné au salon.",
+  "This time is free. Use the regular booking process.": "Ce créneau est libre. Utilisez la réservation habituelle.",
+  "Confirm that the requested time is unavailable.": "Confirmez que le créneau demandé est indisponible.",
+  "An invitation is active, recently used, or already issued for this enquiry.": "Une invitation est active, a été utilisée récemment ou a déjà été émise pour cette demande.",
+  "Resolve open visits and referral fees before deleting this account.": "Réglez les rendez-vous et commissions en cours avant de supprimer ce compte.",
+  "Referral fees": "Commissions de recommandation",
+  "Only completed Nexus visits earn a fee. Pay the other salon directly. Only the referring owner can acknowledge receipt.": "Seuls les rendez-vous Nexus réalisés donnent droit à une commission. Payez directement l’autre salon. Seul le propriétaire qui a orienté le client peut confirmer le paiement reçu.",
+  "Relay matches price and duration. Nexus can offer a longer service or a lower listed price. Verify the work, currency and time zone.": "Relay conserve le prix et la durée. Nexus permet une prestation plus longue ou un tarif inférieur. Vérifiez le contenu, la devise et le fuseau horaire.",
+  "Due to you": "À recevoir",
+  "You owe": "À payer",
+  "I received this payment.": "J’ai reçu ce paiement.",
+  "Invite a new location": "Inviter un nouvel établissement",
+  "Share a private introduction with one owner. Both owners must still approve each service.": "Partagez ce lien privé avec un propriétaire. Les deux doivent encore approuver chaque prestation.",
+  "Create private link": "Créer un lien privé",
+  "Introduce your salon to this owner. No services or client details are shared automatically.": "Présentez votre salon à ce propriétaire. Aucun service ou renseignement client n’est partagé automatiquement.",
+  "Introduce my salon": "Présenter mon salon",
+  "This public page is for the waitlist. Extra care requires a private invitation.": "Cette page publique donne accès à la liste d’attente. Une invitation privée est nécessaire pour le soin supplémentaire.",
+  "Missed booking": "Créneau indisponible",
+  "Private invitation": "Invitation privée",
+  "Send only to this client. One request within 24 hours. Use the same phone or email.": "À envoyer uniquement à ce client. Une demande sous 24 heures avec le même téléphone ou e-mail.",
+  "Your requested time was taken. See other times with extra care at the listed price. {url}": "Le créneau demandé était pris. Découvrez d’autres horaires avec un soin supplémentaire au tarif affiché. {url}",
+  "Requested time": "Créneau demandé",
+  "Offer extra care only after a missed booking. The same contact can use one invitation per salon in 30 days.": "Proposez un soin supplémentaire uniquement si le créneau est pris. Une invitation par contact et par salon tous les 30 jours.",
+  "Google Calendar checks this time and records confirmed visits.": "Google Calendar vérifie l’horaire et enregistre les visites confirmées.",
+  "Check your main calendar first.": "Consultez d’abord votre calendrier principal.",
+  "One connected calendar reserves one resource. Confirm in RRN. Check external changes here.": "Un calendrier connecté réserve une ressource. Confirmez dans RRN. Vérifiez ici les modifications externes.",
+  "Check calendar": "Vérifier le calendrier",
+  "Connection ID": "Identifiant de connexion",
+  "Check staff and equipment. A connected calendar is updated on confirmation.": "Vérifiez le personnel et le matériel. Le calendrier connecté est mis à jour à la confirmation.",
+  "Create a private invitation for the missed time. Public links only open the waitlist.": "Créez une invitation privée pour le créneau indisponible. Les liens publics donnent uniquement accès à la liste d’attente.",
+  "Private offers use a coded contact match for 30 days. Connected calendars receive the visit reference and times only.": "Les offres privées utilisent une empreinte du contact pendant 30 jours. Les calendriers connectés reçoivent uniquement la référence et les horaires.",
+  "The partner pays a referral fee after your visit. Your price includes no surcharge.": "Le partenaire verse une commission après votre visite. Aucun supplément pour vous.",
+  "Other locations at this price or less": "Autres établissements à ce prix ou moins",
+  "Check our services or join the waitlist. {url}": "Consultez nos prestations ou rejoignez la liste d’attente. {url}",
+  "Join the waitlist at {salon}. {url}": "Rejoignez la liste d’attente de {salon}. {url}",
+  "Public waitlist · {language}": "Liste d’attente publique · {language}",
+  "Join the waitlist for {service} at {salon} · {price}. {url}": "Liste d’attente pour {service} chez {salon} · {price}. {url}",
 };
 return { default: __default };
 })();
@@ -3178,14 +3457,11 @@ const __default = {
   "When one location is full, route the client to your location or sister brand that has room, at the same price.": "Cuando un local está completo, deriva al cliente al local o a la marca hermana que tenga hueco, al mismo precio.",
   "Everything in Reflow": "Todo lo de Reflow",
   "Overflow routed between your locations": "Exceso de demanda repartido entre tus locales",
-  "One view across all locations": "Una sola vista de todos los locales",
-  "Opens with the first multi-location salon": "Llegará con el primer salón con varios locales",
   "Partner network": "Red de socios",
   "Share overflow with trusted partner businesses. Priority is earned through reliability, never bought.": "Comparte el exceso de demanda con negocios de confianza. La prioridad se gana con fiabilidad, nunca se compra.",
   "Everything in Relay": "Todo lo de Relay",
   "Overflow shared with partner businesses": "Exceso de demanda compartido con negocios asociados",
   "Trust-based priority": "Prioridad basada en la confianza",
-  "Later": "Más adelante",
   "This page does not exist.": "Esta página no existe.",
   "That user does not exist.": "Ese usuario no existe.",
   "Create your own account": "Crea tu propia cuenta",
@@ -3284,7 +3560,6 @@ const __default = {
   "Highlights": "Mechas",
   "Deep conditioning treatment": "Tratamiento de hidratación profunda",
   "Scalp massage": "Masaje capilar",
-  "Gloss treatment": "Baño de brillo",
   "Extended styling": "Peinado más elaborado",
   "Barbershop": "Barbería",
   "Haircut": "Corte de pelo",
@@ -3292,8 +3567,6 @@ const __default = {
   "Haircut & beard": "Corte y barba",
   "Hot towel shave": "Afeitado con toalla caliente",
   "Hot towel treatment": "Toalla caliente",
-  "Beard oil treatment": "Tratamiento con aceite para barba",
-  "Face mask": "Mascarilla facial",
   "Nail studio": "Estudio de uñas",
   "Gel manicure": "Manicura de gel",
   "Classic manicure": "Manicura clásica",
@@ -3301,8 +3574,6 @@ const __default = {
   "Gel pedicure": "Pedicura de gel",
   "Hand massage": "Masaje de manos",
   "Paraffin treatment": "Tratamiento de parafina",
-  "Cuticle care": "Cuidado de cutículas",
-  "Nail art accent": "Detalle de nail art",
   "Beauty & spa": "Estética y spa",
   "Classic facial": "Limpieza facial clásica",
   "Relaxing massage": "Masaje relajante",
@@ -3366,7 +3637,6 @@ const __default = {
   "No services yet. Start from a template, or add the ones clients most often find fully booked.": "Aún no hay servicios. Empieza con una plantilla o añade aquellos para los que más a menudo estás completo.",
   "Can be added to": "Se puede añadir a",
   "All services": "Todos los servicios",
-  "Extra care you can give when a chair is free: a scalp massage, a treatment, a longer finish. Each offer combines the fewest upgrades needed to add at least {pct}% more time.": "Cuidados extra que puedes dar cuando hay una plaza libre: un masaje capilar, un tratamiento, un peinado más largo. Cada oferta combina los menos extras posibles para añadir al menos un {pct} % más de tiempo.",
   "Add an upgrade": "Añadir un extra",
   "Add upgrade": "Añadir extra",
   "Your upgrades": "Tus extras",
@@ -3381,10 +3651,7 @@ const __default = {
   "Pick the closest salon type. You will see its usual services and upgrades, enter your own prices, and can change everything later.": "Elige el tipo de salón que más se parezca al tuyo. Verás sus servicios y extras habituales, introducirás tus propios precios y podrás cambiarlo todo más adelante.",
   "Or add services one by one": "O añade los servicios uno a uno",
   "Untick what you do not offer, adjust names and minutes, and enter your prices. Clients always pay exactly these prices.": "Desmarca lo que no ofreces, ajusta nombres y minutos e introduce tus precios. Tus clientes pagan siempre exactamente estos precios.",
-  "Offer": "Ofrecer",
-  "Extra care added to an offer so that it lasts at least {pct}% longer.": "Cuidados extra que se añaden a una oferta para que dure al menos un {pct} % más.",
   "Quiet hours": "Horas tranquilas",
-  "When do you usually have a free chair? You can add more times later.": "¿Cuándo sueles tener una plaza libre? Puedes añadir más horas después.",
   "Days": "Días",
   "From": "Desde",
   "Until": "Hasta",
@@ -3392,7 +3659,6 @@ const __default = {
   "Text message": "SMS",
   "Details erased": "Datos eliminados",
   "Hi {name}, your appointment at {salon} is confirmed: {date} at {time}. {what} ({length}) for {price}, your usual price. Reference {ref}.": "Hola, {name}. Tu cita en {salon} está confirmada: {date} a las {time}. {what} ({length}) por {price}, tu precio habitual. Referencia {ref}.",
-  "Hi {name}, this is {salon}. A place has opened up for {service}:": "Hola, {name}. Te escribimos de {salon}. Ha quedado un hueco para {service}:",
   "Waitlist": "Lista de espera",
   "Waiting for you": "Pendiente de ti",
   "standard price": "precio habitual",
@@ -3402,12 +3668,7 @@ const __default = {
   "Message for the client": "Mensaje para el cliente",
   "Copy message": "Copiar mensaje",
   "Reference {ref}, received {date}": "Referencia {ref}, recibida el {date}",
-  "Mark as contacted": "Marcar como contactado",
-  "Visits to your page": "Visitas a tu página",
-  "Saw upgraded times": "Vieron horarios mejorados",
-  "Sent a request": "Enviaron una solicitud",
   "Last 30 days": "Últimos 30 días",
-  "{pct}% of the step before": "{pct} % del paso anterior",
   "Joined the waitlist: {n}. Times no upgraded slot was free: {m}.": "Se apuntaron a la lista de espera: {n}. Veces sin ningún horario mejorado libre: {m}.",
   "Add the services clients book": "Añade los servicios que reservan tus clientes",
   "Pick your salon type and enter your prices": "Elige tu tipo de salón e introduce tus precios",
@@ -3421,7 +3682,6 @@ const __default = {
   "Requests received": "Solicitudes recibidas",
   "Discount given": "Descuentos aplicados",
   "No requests waiting.": "No hay solicitudes pendientes.",
-  "Share your link where clients find you fully booked.": "Comparte tu enlace donde tus clientes ven que estás completo.",
   "Finish the steps above, then share your link.": "Completa los pasos de arriba y luego comparte tu enlace.",
   "Coming up": "Próximas citas",
   "Confirmed appointments from your request page appear here and in your calendar feed (see Settings).": "Las citas confirmadas desde tu página de solicitudes aparecen aquí y en tu calendario suscrito (ver Ajustes).",
@@ -3431,7 +3691,6 @@ const __default = {
   "Your appointment at {salon}": "Tu cita en {salon}",
   "Confirmed. The client’s page now shows it as confirmed.": "Confirmada. La página del cliente ya la muestra como confirmada.",
   "Declined. The client’s page now offers them another time.": "Rechazada. La página del cliente ahora le ofrece otra hora.",
-  "Marked as contacted.": "Marcada como contactada.",
   "That time is already at capacity. Add free chairs in Quiet hours to confirm it, or decline it.": "Esa hora ya está completa. Añade plazas libres en Horas tranquilas para confirmarla, o recházala.",
   "That request was already answered.": "Esa solicitud ya se había respondido.",
   "Service added.": "Servicio añadido.",
@@ -3448,16 +3707,13 @@ const __default = {
   "Password changed. Other devices have been logged out.": "Contraseña cambiada. Se ha cerrado la sesión en los demás dispositivos.",
   "Noted. You will hear from us when it opens.": "Anotado. Te avisaremos cuando esté disponible.",
   "Your account is ready. A few short steps and your request page is live.": "Tu cuenta está lista. Unos pocos pasos y tu página de solicitudes estará en marcha.",
-  "Your services, upgrades and quiet hours are set up. Your request page is live.": "Tus servicios, extras y horas tranquilas están configurados. Tu página de solicitudes ya está en marcha.",
   "New calendar address created. The old one no longer works.": "Nueva dirección de calendario creada. La anterior ya no funciona.",
   "Thank you! Your subscription becomes active as soon as the payment provider confirms it.": "¡Gracias! Tu suscripción se activará en cuanto el proveedor de pagos la confirme.",
   "Welcome to the demo. Everything here is sample data you can change freely.": "Te damos la bienvenida a la demo. Todo lo que ves son datos de ejemplo que puedes cambiar libremente.",
   "Declined": "Rechazada",
   "Expired": "Caducada",
-  "Contacted": "Contactada",
   "Request": "Solicitud",
   "Weekly view of your quiet hours": "Vista semanal de tus horas tranquilas",
-  "The times you usually have free chairs. Offers are placed only inside these hours, and never more at once than the chairs you list.": "Las horas en las que sueles tener plazas libres. Las ofertas solo se colocan dentro de estas horas y nunca más a la vez que las plazas que indiques.",
   "Add quiet hours": "Añadir horas tranquilas",
   "Your quiet hours": "Tus horas tranquilas",
   "Day": "Día",
@@ -3469,8 +3725,6 @@ const __default = {
   "{n} chairs": "{n} plazas",
   "Start free beta": "Empieza la beta gratis",
   "Try the live demo": "Prueba la demo en vivo",
-  "Turn “fully booked” into a booked client.": "Convierte el «completo» en un cliente con cita.",
-  "When a client can’t get the time they wanted, {product} offers them a longer, upgraded appointment in your quiet hours, at your normal price. Your slow afternoons fill up and you never discount.": "Cuando un cliente no consigue la hora que quería, {product} le ofrece una cita más larga y mejorada en tus horas tranquilas, a tu precio normal. Tus tardes flojas se llenan y nunca haces descuentos.",
   "See how it works": "Mira cómo funciona",
   "Example: Saturday is fully booked when the client wanted 11:00. {product} offers Tuesday 13:30 instead: cut and finish plus deep conditioning, 60 minutes instead of 45, for the same {price}.": "Ejemplo: el sábado está completo y la clienta quería venir a las 11:00. {product} le ofrece el martes a las 13:30: corte y peinado con tratamiento de hidratación profunda, 60 minutos en lugar de 45, por los mismos {price}.",
   "Fully booked": "Completo",
@@ -3480,24 +3734,16 @@ const __default = {
   "same {price}": "mismo precio: {price}",
   "How it works": "Cómo funciona",
   "Share your link": "Comparte tu enlace",
-  "Put it where clients find you full: the “fully booked” message on your booking page, your Instagram bio, your auto-reply, a QR code at the desk.": "Ponlo donde tus clientes ven que estás completo: el mensaje de «completo» de tu página de reservas, tu bio de Instagram, tu respuesta automática, un código QR en el mostrador.",
-  "The client picks an upgrade": "El cliente elige una cita mejorada",
-  "They choose the service they wanted and see up to three upgraded times in your quiet hours, in their own language. No account, no app.": "Elige el servicio que quería y ve hasta tres horarios mejorados en tus horas tranquilas, en su propio idioma. Sin cuenta y sin app.",
   "You confirm": "Tú confirmas",
-  "You get an email, confirm with one tap, and send the ready-made message by WhatsApp, text or email. Confirmed appointments appear in your calendar.": "Recibes un correo, confirmas con un toque y envías el mensaje ya preparado por WhatsApp, SMS o correo. Las citas confirmadas aparecen en tu calendario.",
   "Rules {product} never breaks": "Reglas que {product} nunca rompe",
   "Same price, every time": "Siempre el mismo precio",
-  "The client pays exactly your listed price. {product} cannot create a discount, and the database refuses one even if someone tries.": "El cliente paga exactamente tu precio de tarifa. {product} no puede crear descuentos, y la base de datos los rechaza aunque alguien lo intente.",
   "Noticeably more care": "Notablemente más cuidado",
   "Every offer adds at least 30% more time, using upgrades you choose: a scalp massage, a treatment, a longer finish.": "Cada oferta añade al menos un 30 % más de tiempo, con extras que tú eliges: un masaje capilar, un tratamiento, un peinado más largo.",
   "Only in hours you choose": "Solo en las horas que elijas",
   "Offers land only in the quiet hours you set, and never more at once than you have free chairs.": "Las ofertas solo caen en las horas tranquilas que tú marques, y nunca más a la vez que las plazas libres que tengas.",
   "You stay in charge": "Tú tienes el control",
   "Nothing is booked until you confirm it. Client details are deleted {days} days after the appointment.": "No se reserva nada hasta que lo confirmas. Los datos de los clientes se eliminan {days} días después de la cita.",
-  "One account, three levels": "Una cuenta, tres niveles",
-  "Start with one location. The next levels switch on as your business grows.": "Empieza con un local. Los siguientes niveles se activan a medida que crece tu negocio.",
   "Coming": "Próximamente",
-  "{product} turns “fully booked” into an upgraded booking in your quiet hours, at your normal price. Never a discount.": "{product} convierte el «completo» en una reserva mejorada en tus horas tranquilas, a tu precio normal. Nunca con descuento.",
   "Skip to content": "Saltar al contenido",
   "Privacy": "Privacidad",
   "Terms": "Condiciones",
@@ -3511,7 +3757,6 @@ const __default = {
   "Please correct the highlighted field.": "Corrige el campo marcado.",
   "Please correct the {n} highlighted fields.": "Corrige los {n} campos marcados.",
   "Fully booked when you wanted to come in? Choose your service and we will offer you a calmer time with extra care included, at the same price.": "¿Completo a la hora que querías? Elige tu servicio y te ofreceremos un momento más tranquilo con cuidados extra incluidos, al mismo precio.",
-  "Prices are the salon’s standard prices. Upgraded appointments never cost more, or less.": "Los precios son los precios habituales del salón. Las citas mejoradas nunca cuestan más, ni menos.",
   "{salon} is not taking requests through this page yet.": "{salon} todavía no acepta solicitudes a través de esta página.",
   "Request an appointment": "Pedir una cita",
   "{salon} uses this to confirm your appointment. Please include the country code with a phone number, for example +44.": "{salon} lo usa para confirmar tu cita. Si das un teléfono, incluye el prefijo del país, por ejemplo +34.",
@@ -3607,7 +3852,6 @@ const __default = {
   "Deletes your salon, services, requests and client details permanently. This cannot be undone.": "Elimina para siempre tu salón, servicios, solicitudes y datos de clientes. No se puede deshacer.",
   "Your password": "Tu contraseña",
   "Delete account and all data": "Eliminar la cuenta y todos los datos",
-  "One account, three levels.": "Una cuenta, tres niveles.",
   "Subscription": "Suscripción",
   "Subscribe: {price}": "Suscribirme: {price}",
   "Subscribe": "Suscribirme",
@@ -3624,7 +3868,6 @@ const __default = {
   "was {price}": "antes {price}",
   "Upgrade {id} switched on": "Extra {id} activado",
   "Upgrade {id} switched off": "Extra {id} desactivado",
-  "Each entry carries the fingerprint of the one before it, so a changed or deleted entry breaks the chain.": "Cada entrada lleva la huella de la anterior, así que una entrada modificada o eliminada rompe la cadena.",
   "Chain broken at entry {id}. An entry was changed or removed outside the app.": "Cadena rota en la entrada {id}. Una entrada se modificó o eliminó fuera de la aplicación.",
   "Latest fingerprint:": "Última huella:",
   "Free trial until {date}.": "Prueba gratuita hasta el {date}.",
@@ -3663,13 +3906,8 @@ const __default = {
   "Chain intact: {n} entry checked, none changed.": "Cadena intacta: {n} entrada comprobada, ninguna modificada.",
   "Chain intact: {n} entries checked, none changed.": "Cadena intacta: {n} entradas comprobadas, ninguna modificada.",
   "Booking page, “fully booked” message": "Página de reservas, mensaje de «completo»",
-  "Fully booked at the time you wanted? Get a longer, upgraded appointment at the same price: {url}": "¿Completo a la hora que querías? Consigue una cita más larga y mejorada al mismo precio: {url}",
   "Instagram or Facebook bio": "Bio de Instagram o Facebook",
-  "Fully booked? Upgraded appointments, same price: {url}": "¿Completo? Citas mejoradas, mismo precio: {url}",
   "Auto-reply for messages": "Respuesta automática a mensajes",
-  "Thanks for your message! If we’re fully booked when you’d like to come, {salon} can offer you a calmer time with extra care included, at the same price. Pick one here: {url}": "¡Gracias por tu mensaje! Si estamos completos cuando quieres venir, {salon} puede ofrecerte un momento más tranquilo con cuidados extra incluidos, al mismo precio. Elige uno aquí: {url}",
-  "Fully booked? See upgraded times": "¿Completo? Ver horarios mejorados",
-  "Put your link wherever clients find you fully booked. Texts below are in the language of your request page: {language}.": "Pon tu enlace dondequiera que tus clientes vean que estás completo. Los textos de abajo están en el idioma de tu página de solicitudes: {language}.",
   "Your link": "Tu enlace",
   "Copy link": "Copiar enlace",
   "Open page": "Abrir página",
@@ -3684,7 +3922,6 @@ const __default = {
   "Paste this code into your website where clients see that you are fully booked.": "Pega este código en tu web, donde tus clientes ven que estás completo.",
   "Copy code": "Copiar código",
   "Fully booked?": "¿Completo?",
-  "Scan for a longer, upgraded appointment in a calmer hour, at the same price.": "Escanea para pedir una cita más larga y mejorada en una hora más tranquila, al mismo precio.",
   "Print poster": "Imprimir cartel",
   "Back": "Volver",
   "Appointment canceled": "Cita cancelada",
@@ -3714,7 +3951,6 @@ const __default = {
   "No blocked times.": "No hay horarios bloqueados.",
   "This block overlaps a reservation. Handle the reservation first.": "Este bloqueo coincide con una reserva. Gestiona primero la reserva.",
   "Change appointment": "Cambiar cita",
-  "Your current appointment stays reserved until you choose a new time. The salon must confirm the change.": "Tu cita actual sigue reservada hasta que elijas otro horario. El salón debe confirmar el cambio.",
   "Cancellation notice (minutes)": "Antelación para cancelar (minutos)",
   "Request hold (hours)": "Duración de la retención (horas)",
   "Please contact the salon to change this appointment.": "Contacta con el salón para cambiar esta cita.",
@@ -3736,9 +3972,127 @@ const __default = {
   "Booked value": "Valor reservado",
   "Booked value is not collected revenue. Mark completed services in Appointments.": "El valor reservado no equivale a ingresos cobrados. Marca los servicios completados en Citas.",
   "Completed service value": "Valor de servicios completados",
-  "Request hold: {hours} hours. Changes and cancellations close {minutes} minutes before the appointment.": "Retención de la solicitud: {hours} horas. Los cambios y cancelaciones se cierran {minutes} minutos antes de la cita.",
   "Booking policy": "Política de reservas",
-  "Unanswered requests release their reserved time when the hold expires.": "Las solicitudes sin respuesta liberan su horario cuando caduca la retención."
+  "Unanswered requests release their reserved time when the hold expires.": "Las solicitudes sin respuesta liberan su horario cuando caduca la retención.",
+  "Connection unavailable.": "Conexión no disponible.",
+  "Requests from the last 90 days": "Solicitudes de los últimos 90 días",
+  "Pilot": "Prueba piloto",
+  "From waitlist": "De la lista de espera",
+  "Connections": "Conexiones",
+  "Completed service value excludes cancellations and no-shows. Payments are not tracked.": "El valor de los servicios realizados excluye cancelaciones y ausencias. No se registran los pagos.",
+  "Value per completed hour": "Valor por hora realizada",
+  "Extra minutes delivered": "Minutos extra realizados",
+  "Referred elsewhere": "Solicitudes derivadas",
+  "Ranking": "Clasificación",
+  "Completions raise priority. Declines, expirations and salon cancellations lower it. Client cancellations and no-shows are excluded.": "Los servicios realizados suben la prioridad. Los rechazos, vencimientos y cancelaciones del salón la bajan. Se excluyen cancelaciones del cliente y ausencias.",
+  "Missed": "Perdidas",
+  "Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.": "Relay conecta sucursales. Nexus conecta salones independientes. Cada conexión funciona en un sentido.",
+  "Invite a salon": "Invitar a un salón",
+  "Salon code after /s/": "Código del salón tras /s/",
+  "Review connection": "Revisar conexión",
+  "Awaiting approval": "Pendiente de aprobación",
+  "Check service terms, existing connections and limits.": "Revisa las condiciones del servicio, las conexiones y los límites.",
+  "Cancel": "Cancelar",
+  "Send a request to leave the waitlist. The salon still needs to confirm.": "Envía una solicitud para salir de la lista de espera. El salón debe confirmarla.",
+  "Leave the waitlist": "Salir de la lista de espera",
+  "Only the receiving salon gets your contact details. The referring salon sees counts only.": "Solo el salón receptor recibe tus datos de contacto. El salón de origen ve solo los totales.",
+  "Up to three destinations per service and ten unanswered invitations at a time. Invitations expire after seven days. Either owner can disconnect without canceling existing appointments.": "Hasta tres destinos por servicio y diez invitaciones sin respuesta a la vez. Las invitaciones caducan en siete días. Cualquiera de los propietarios puede desconectar sin cancelar las citas existentes.",
+  "Block this salon? Its invitations are removed and it cannot invite you again until you unblock it.": "¿Bloquear este salón? Sus invitaciones se eliminan y no podrá volver a invitarte hasta que lo desbloquees.",
+  "Block salon": "Bloquear salón",
+  "Blocked salons": "Salones bloqueados",
+  "Unblock": "Desbloquear",
+  "Each entry carries the fingerprint of the one before it, so changing or removing an earlier entry breaks the chain. Keep a copy of the latest fingerprint to notice if newer entries are removed.": "Cada entrada lleva la huella de la anterior, así que modificar o eliminar una entrada anterior rompe la cadena. Guarda una copia de la última huella para notar si se eliminan entradas más recientes.",
+  "This log is signed, but this server is missing its secret key, so it cannot be checked.": "Este registro está firmado, pero a este servidor le falta su clave secreta, así que no se puede comprobar.",
+  "Entries are signed with the server’s secret key, so they cannot be rewritten from the database alone.": "Las entradas están firmadas con la clave secreta del servidor, así que no se pueden reescribir solo desde la base de datos.",
+  "Entries written before signing was switched on are not signed yet. Your next change signs the log.": "Las entradas escritas antes de activar la firma aún no están firmadas. Tu próximo cambio firma el registro.",
+  "Entries are not signed: this server has no secret key.": "Las entradas no están firmadas: este servidor no tiene clave secreta.",
+  "Connection invitation sent": "Invitación de conexión enviada",
+  "Connection confirmed": "Conexión confirmada",
+  "Connection removed": "Conexión eliminada",
+  "Salon blocked": "Salón bloqueado",
+  "Salon unblocked": "Salón desbloqueado",
+  "Each opening of a page counts as one view.": "Cada vez que se abre una página se cuenta una vista.",
+  "Offer page views": "Vistas de la página de ofertas",
+  "Request already received": "Solicitud ya recibida",
+  "Salon page views": "Vistas de la página del salón",
+  "The salon received your earlier request. You do not need to send it again.": "El salón ha recibido tu solicitud anterior. No hace falta volver a enviarla.",
+  "Try a partner booking (English demo)": "Probar una reserva con un salón asociado (demo en inglés)",
+  "Canceled by": "Cancelado por",
+  "Check that both services include the same work. Each salon chooses its own extra care.": "Comprueba que ambos servicios incluyan el mismo trabajo. Cada salón elige sus extras.",
+  "Choose only the same treatment under a different name. Check what is included before approving.": "Elige solo el mismo tratamiento con otro nombre. Comprueba qué incluye antes de aprobarlo.",
+  "Sending a change releases your old time immediately. The new time needs confirmation.": "Al enviar el cambio, liberas tu cita anterior de inmediato. La nueva necesita confirmación.",
+  "Held for up to {hours} hours or until the start, whichever comes first. After confirmation, allow {minutes} minutes for changes or cancellations.": "El horario se guarda hasta {hours} horas como máximo o hasta el inicio, lo que ocurra antes. Tras la confirmación, avisa con {minutes} minutos de antelación para cambiar o cancelar.",
+  "The service has changed. Review it before joining the waitlist.": "El servicio ha cambiado. Revísalo antes de apuntarte a la lista de espera.",
+  "Hair mask & extended styling": "Mascarilla capilar y peinado prolongado",
+  "Repair treatment & extended styling": "Tratamiento reparador y peinado prolongado",
+  "Hot towel treatment & beard oil": "Toalla caliente y aceite para barba",
+  "Aftershave care": "Cuidado después del afeitado",
+  "Foot massage": "Masaje de pies",
+  "Foot mask & massage": "Mascarilla y masaje de pies",
+  "Brow styling": "Diseño de cejas",
+  "Soothing aftercare": "Cuidado calmante posterior",
+  "No matching window of {total}.": "No hay un horario adecuado de {total}.",
+  "Listed value per hour": "Valor por hora según tarifa",
+  "Can be combined with other checked upgrades.": "Se puede combinar con otros extras marcados.",
+  "Choose care that adds at least {pct}% to the service. Only combine treatments that can be delivered together.": "Elige extras que alarguen el servicio al menos un {pct}%. Combina solo tratamientos compatibles.",
+  "Review required. Edit and save the service before use.": "Revisión necesaria. Elige y guarda el servicio antes de usarlo.",
+  "Each upgrade belongs only to the service above it. Untick a service to skip both.": "Cada extra corresponde solo al servicio que figura encima. Desmarca el servicio para omitir ambos.",
+  "Count only staffed places with the right equipment. Overlapping windows share capacity.": "Cuenta solo los puestos con personal y equipo adecuados. Las franjas que se solapan comparten capacidad.",
+  "Hi {name}, this is {salon}. Please check your private waitlist link for {service} or reply to us. We still need to confirm the time.": "Hola, {name}. Somos {salon}. Consulta tu enlace privado de la lista de espera para {service} o respóndenos. Aún tenemos que confirmar la hora.",
+  "Held until": "Horario guardado hasta",
+  "Closing stops this client from requesting a time through this link. Continue?": "Al cerrar la solicitud, el cliente ya no podrá pedir cita con este enlace. ¿Continuar?",
+  "Close waitlist entry": "Cerrar solicitud en espera",
+  "Saturday is full. Tuesday has room.": "Sábado completo. El martes hay sitio.",
+  "When the requested time is taken, send a {product} link. Offer extra care in a quiet hour at the usual price. You confirm each visit.": "Si la hora solicitada está ocupada, envía un enlace de {product}. Ofrece un cuidado extra en horas tranquilas al precio habitual. Tú confirmas cada cita.",
+  "The client picks a time": "El cliente elige una hora",
+  "Clients see the extra care, the finish time and the price. They can also wait for another opening.": "Los clientes ven el cuidado extra, la hora de fin y el precio. También pueden esperar otro horario.",
+  "{product} keeps the listed service price. You collect payment at the salon.": "{product} mantiene el precio de lista. Cobras en el salón.",
+  "None of these times work? Join the waitlist.": "¿No te encaja ningún horario? Apúntate a la lista de espera.",
+  "No time is reserved. The salon will check the current price and availability with you.": "No se reserva ninguna hora. El salón comprobará contigo el precio actual y la disponibilidad.",
+  "Finish by": "Terminar antes de",
+  "Changing currency keeps the same numbers. Check every menu price before confirming.": "Al cambiar de moneda las cifras se mantienen. Revisa todos los precios antes de confirmar.",
+  "Keep these amounts in {currency}.": "Conservar estos importes en {currency}.",
+  "Use whole amounts for this currency. Check all service prices first.": "Usa importes enteros para esta moneda. Revisa primero todos los precios.",
+  "Reload the setup page to check which treatment goes with each service.": "Vuelve a cargar la configuración para comprobar qué tratamiento corresponde a cada servicio.",
+  "Calendar unavailable. No time was confirmed. Please try again.": "Calendario no disponible. No se confirmó ninguna cita. Inténtalo de nuevo.",
+  "The calendar has changed. Check this time before confirming.": "El calendario ha cambiado. Revisa la hora antes de confirmar.",
+  "Use the private link and the same phone or email you gave the salon.": "Usa el enlace privado y el mismo teléfono o correo que diste al salón.",
+  "This time is free. Use the regular booking process.": "Este horario está libre. Usa la reserva habitual.",
+  "Confirm that the requested time is unavailable.": "Confirma que la hora solicitada no está disponible.",
+  "An invitation is active, recently used, or already issued for this enquiry.": "Hay una invitación activa, usada recientemente o ya emitida para esta consulta.",
+  "Resolve open visits and referral fees before deleting this account.": "Resuelve las citas y comisiones pendientes antes de eliminar esta cuenta.",
+  "Referral fees": "Comisiones por recomendación",
+  "Only completed Nexus visits earn a fee. Pay the other salon directly. Only the referring owner can acknowledge receipt.": "Solo las citas Nexus realizadas generan comisión. Paga al otro salón directamente. Solo el titular que recomendó puede confirmar el cobro.",
+  "Relay matches price and duration. Nexus can offer a longer service or a lower listed price. Verify the work, currency and time zone.": "Relay mantiene el precio y la duración. Nexus permite un servicio más largo o un precio inferior. Verifica el servicio, la moneda y la zona horaria.",
+  "Due to you": "Por cobrar",
+  "You owe": "Por pagar",
+  "I received this payment.": "He recibido este pago.",
+  "Invite a new location": "Invitar a otro centro",
+  "Share a private introduction with one owner. Both owners must still approve each service.": "Comparte el enlace privado con un titular. Ambos deben aprobar cada servicio.",
+  "Create private link": "Crear enlace privado",
+  "Introduce your salon to this owner. No services or client details are shared automatically.": "Presenta tu salón a este titular. No se comparten servicios ni datos de clientes automáticamente.",
+  "Introduce my salon": "Presentar mi salón",
+  "This public page is for the waitlist. Extra care requires a private invitation.": "Esta página pública es para la lista de espera. El cuidado adicional requiere invitación privada.",
+  "Missed booking": "Horario ocupado",
+  "Private invitation": "Invitación privada",
+  "Send only to this client. One request within 24 hours. Use the same phone or email.": "Envíalo solo a este cliente. Una solicitud en 24 horas con el mismo teléfono o correo.",
+  "Your requested time was taken. See other times with extra care at the listed price. {url}": "Tu horario estaba ocupado. Consulta otros horarios con cuidado adicional al precio indicado. {url}",
+  "Requested time": "Hora solicitada",
+  "Offer extra care only after a missed booking. The same contact can use one invitation per salon in 30 days.": "Ofrece cuidado adicional solo si la hora está ocupada. Una invitación por contacto y salón cada 30 días.",
+  "Google Calendar checks this time and records confirmed visits.": "Google Calendar verifica el horario y registra las citas confirmadas.",
+  "Check your main calendar first.": "Consulta primero tu calendario principal.",
+  "One connected calendar reserves one resource. Confirm in RRN. Check external changes here.": "Un calendario conectado reserva un recurso. Confirma en RRN. Revisa aquí los cambios externos.",
+  "Check calendar": "Revisar calendario",
+  "Connection ID": "ID de conexión",
+  "Check staff and equipment. A connected calendar is updated on confirmation.": "Revisa el personal y el equipo. El calendario conectado se actualiza al confirmar.",
+  "Create a private invitation for the missed time. Public links only open the waitlist.": "Crea una invitación privada para la hora ocupada. Los enlaces públicos solo abren la lista de espera.",
+  "Private offers use a coded contact match for 30 days. Connected calendars receive the visit reference and times only.": "Las ofertas privadas usan una huella del contacto durante 30 días. Los calendarios conectados solo reciben la referencia y las horas.",
+  "The partner pays a referral fee after your visit. Your price includes no surcharge.": "El socio paga una comisión después de tu visita. No hay recargo para ti.",
+  "Other locations at this price or less": "Otros centros al mismo precio o inferior",
+  "Check our services or join the waitlist. {url}": "Consulta nuestros servicios o únete a la lista de espera. {url}",
+  "Join the waitlist at {salon}. {url}": "Únete a la lista de espera de {salon}. {url}",
+  "Public waitlist · {language}": "Lista de espera pública · {language}",
+  "Join the waitlist for {service} at {salon} · {price}. {url}": "Lista de espera de {service} en {salon} · {price}. {url}",
 };
 return { default: __default };
 })();
@@ -3804,14 +4158,11 @@ const __default = {
   "When one location is full, route the client to your location or sister brand that has room, at the same price.": "Quando una sede è al completo, indirizza il cliente verso la tua sede o il marchio gemello che ha posto, allo stesso prezzo.",
   "Everything in Reflow": "Tutto ciò che offre Reflow",
   "Overflow routed between your locations": "Richieste in eccesso smistate tra le tue sedi",
-  "One view across all locations": "Una vista unica su tutte le sedi",
-  "Opens with the first multi-location salon": "Arriva con il primo salone con più sedi",
   "Partner network": "Rete di partner",
   "Share overflow with trusted partner businesses. Priority is earned through reliability, never bought.": "Condividi le richieste in eccesso con attività partner di fiducia. La priorità si guadagna con l’affidabilità, non si compra mai.",
   "Everything in Relay": "Tutto ciò che offre Relay",
   "Overflow shared with partner businesses": "Richieste in eccesso condivise con attività partner",
   "Trust-based priority": "Priorità basata sulla fiducia",
-  "Later": "Più avanti",
   "This page does not exist.": "Questa pagina non esiste.",
   "That user does not exist.": "Questo utente non esiste.",
   "Create your own account": "Crea il tuo account",
@@ -3910,7 +4261,6 @@ const __default = {
   "Highlights": "Colpi di sole",
   "Deep conditioning treatment": "Trattamento ristrutturante",
   "Scalp massage": "Massaggio al cuoio capelluto",
-  "Gloss treatment": "Trattamento gloss",
   "Extended styling": "Styling extra",
   "Barbershop": "Barbiere",
   "Haircut": "Taglio",
@@ -3918,8 +4268,6 @@ const __default = {
   "Haircut & beard": "Taglio e barba",
   "Hot towel shave": "Rasatura con panno caldo",
   "Hot towel treatment": "Panno caldo",
-  "Beard oil treatment": "Trattamento olio da barba",
-  "Face mask": "Maschera viso",
   "Nail studio": "Centro unghie",
   "Gel manicure": "Manicure gel",
   "Classic manicure": "Manicure classica",
@@ -3927,8 +4275,6 @@ const __default = {
   "Gel pedicure": "Pedicure gel",
   "Hand massage": "Massaggio mani",
   "Paraffin treatment": "Trattamento alla paraffina",
-  "Cuticle care": "Cura delle cuticole",
-  "Nail art accent": "Dettaglio nail art",
   "Beauty & spa": "Estetica e spa",
   "Classic facial": "Pulizia viso classica",
   "Relaxing massage": "Massaggio rilassante",
@@ -3992,7 +4338,6 @@ const __default = {
   "No services yet. Start from a template, or add the ones clients most often find fully booked.": "Nessun servizio per ora. Parti da un modello o aggiungi quelli per cui sei più spesso al completo.",
   "Can be added to": "Si può aggiungere a",
   "All services": "Tutti i servizi",
-  "Extra care you can give when a chair is free: a scalp massage, a treatment, a longer finish. Each offer combines the fewest upgrades needed to add at least {pct}% more time.": "Cure extra che puoi offrire quando c’è un posto libero: un massaggio al cuoio capelluto, un trattamento, una piega più lunga. Ogni offerta combina il minor numero di extra necessario per aggiungere almeno il {pct}% di tempo.",
   "Add an upgrade": "Aggiungi un extra",
   "Add upgrade": "Aggiungi extra",
   "Your upgrades": "I tuoi extra",
@@ -4007,10 +4352,7 @@ const __default = {
   "Pick the closest salon type. You will see its usual services and upgrades, enter your own prices, and can change everything later.": "Scegli il tipo di salone più simile al tuo. Vedrai i servizi e gli extra tipici, inserirai i tuoi prezzi e potrai cambiare tutto in seguito.",
   "Or add services one by one": "Oppure aggiungi i servizi uno alla volta",
   "Untick what you do not offer, adjust names and minutes, and enter your prices. Clients always pay exactly these prices.": "Togli la spunta da ciò che non offri, adatta nomi e minuti e inserisci i tuoi prezzi. I clienti pagano sempre esattamente questi prezzi.",
-  "Offer": "Offri",
-  "Extra care added to an offer so that it lasts at least {pct}% longer.": "Cure extra aggiunte a un’offerta perché duri almeno il {pct}% in più.",
   "Quiet hours": "Orari tranquilli",
-  "When do you usually have a free chair? You can add more times later.": "Quando hai di solito un posto libero? Potrai aggiungere altri orari in seguito.",
   "Days": "Giorni",
   "From": "Dalle",
   "Until": "Alle",
@@ -4018,7 +4360,6 @@ const __default = {
   "Text message": "SMS",
   "Details erased": "Dati cancellati",
   "Hi {name}, your appointment at {salon} is confirmed: {date} at {time}. {what} ({length}) for {price}, your usual price. Reference {ref}.": "Ciao {name}, il tuo appuntamento presso {salon} è confermato: {date} alle {time}. {what} ({length}) a {price}, il tuo prezzo abituale. Riferimento {ref}.",
-  "Hi {name}, this is {salon}. A place has opened up for {service}:": "Ciao {name}, ti scriviamo da {salon}. Si è liberato un posto per {service}:",
   "Waitlist": "Lista d’attesa",
   "Waiting for you": "Da gestire",
   "standard price": "prezzo abituale",
@@ -4028,12 +4369,7 @@ const __default = {
   "Message for the client": "Messaggio per il cliente",
   "Copy message": "Copia messaggio",
   "Reference {ref}, received {date}": "Riferimento {ref}, ricevuta il {date}",
-  "Mark as contacted": "Segna come contattato",
-  "Visits to your page": "Visite alla tua pagina",
-  "Saw upgraded times": "Hanno visto orari con extra",
-  "Sent a request": "Hanno inviato una richiesta",
   "Last 30 days": "Ultimi 30 giorni",
-  "{pct}% of the step before": "{pct}% del passaggio precedente",
   "Joined the waitlist: {n}. Times no upgraded slot was free: {m}.": "Iscritti alla lista d’attesa: {n}. Volte senza orari con extra liberi: {m}.",
   "Add the services clients book": "Aggiungi i servizi che i clienti prenotano",
   "Pick your salon type and enter your prices": "Scegli il tipo di salone e inserisci i tuoi prezzi",
@@ -4047,7 +4383,6 @@ const __default = {
   "Requests received": "Richieste ricevute",
   "Discount given": "Sconti concessi",
   "No requests waiting.": "Nessuna richiesta in attesa.",
-  "Share your link where clients find you fully booked.": "Condividi il tuo link dove i clienti vedono che sei al completo.",
   "Finish the steps above, then share your link.": "Completa i passaggi qui sopra, poi condividi il tuo link.",
   "Coming up": "In arrivo",
   "Confirmed appointments from your request page appear here and in your calendar feed (see Settings).": "Gli appuntamenti confermati dalla tua pagina delle richieste compaiono qui e nel tuo calendario in abbonamento (vedi Impostazioni).",
@@ -4057,7 +4392,6 @@ const __default = {
   "Your appointment at {salon}": "Il tuo appuntamento presso {salon}",
   "Confirmed. The client’s page now shows it as confirmed.": "Confermato. La pagina del cliente ora lo mostra come confermato.",
   "Declined. The client’s page now offers them another time.": "Rifiutato. La pagina del cliente ora gli propone un altro orario.",
-  "Marked as contacted.": "Segnato come contattato.",
   "That time is already at capacity. Add free chairs in Quiet hours to confirm it, or decline it.": "Questo orario è già al completo. Aggiungi posti liberi in Orari tranquilli per confermarlo, oppure rifiutalo.",
   "That request was already answered.": "A questa richiesta è già stata data una risposta.",
   "Service added.": "Servizio aggiunto.",
@@ -4074,16 +4408,13 @@ const __default = {
   "Password changed. Other devices have been logged out.": "Password cambiata. Gli altri dispositivi sono stati disconnessi.",
   "Noted. You will hear from us when it opens.": "Fatto. Ti avviseremo quando sarà disponibile.",
   "Your account is ready. A few short steps and your request page is live.": "Il tuo account è pronto. Pochi passaggi e la tua pagina delle richieste è online.",
-  "Your services, upgrades and quiet hours are set up. Your request page is live.": "Servizi, extra e orari tranquilli sono configurati. La tua pagina delle richieste è online.",
   "New calendar address created. The old one no longer works.": "Nuovo indirizzo del calendario creato. Quello vecchio non funziona più.",
   "Thank you! Your subscription becomes active as soon as the payment provider confirms it.": "Grazie! Il tuo abbonamento si attiverà appena il fornitore dei pagamenti lo confermerà.",
   "Welcome to the demo. Everything here is sample data you can change freely.": "Benvenuto nella demo. Qui sono tutti dati di esempio che puoi modificare liberamente.",
   "Declined": "Rifiutato",
   "Expired": "Scaduto",
-  "Contacted": "Contattato",
   "Request": "Richiesta",
   "Weekly view of your quiet hours": "Vista settimanale dei tuoi orari tranquilli",
-  "The times you usually have free chairs. Offers are placed only inside these hours, and never more at once than the chairs you list.": "Gli orari in cui di solito hai posti liberi. Le offerte vengono collocate solo in questi orari e mai più di quanti posti indichi.",
   "Add quiet hours": "Aggiungi orari tranquilli",
   "Your quiet hours": "I tuoi orari tranquilli",
   "Day": "Giorno",
@@ -4095,8 +4426,6 @@ const __default = {
   "{n} chairs": "{n} posti",
   "Start free beta": "Inizia la beta gratis",
   "Try the live demo": "Prova la demo live",
-  "Turn “fully booked” into a booked client.": "Trasforma «al completo» in un cliente prenotato.",
-  "When a client can’t get the time they wanted, {product} offers them a longer, upgraded appointment in your quiet hours, at your normal price. Your slow afternoons fill up and you never discount.": "Quando un cliente non trova l’orario che voleva, {product} gli offre un appuntamento più lungo e arricchito nei tuoi orari tranquilli, al tuo prezzo normale. I pomeriggi lenti si riempiono e non fai mai sconti.",
   "See how it works": "Scopri come funziona",
   "Example: Saturday is fully booked when the client wanted 11:00. {product} offers Tuesday 13:30 instead: cut and finish plus deep conditioning, 60 minutes instead of 45, for the same {price}.": "Esempio: sabato è al completo e la cliente voleva le 11:00. {product} le offre invece martedì alle 13:30: taglio e piega con trattamento ristrutturante, 60 minuti invece di 45, agli stessi {price}.",
   "Fully booked": "Al completo",
@@ -4106,24 +4435,16 @@ const __default = {
   "same {price}": "stesso prezzo: {price}",
   "How it works": "Come funziona",
   "Share your link": "Condividi il tuo link",
-  "Put it where clients find you full: the “fully booked” message on your booking page, your Instagram bio, your auto-reply, a QR code at the desk.": "Mettilo dove i clienti ti trovano al completo: il messaggio «al completo» della tua pagina di prenotazione, la bio di Instagram, la risposta automatica, un codice QR alla cassa.",
-  "The client picks an upgrade": "Il cliente sceglie un appuntamento arricchito",
-  "They choose the service they wanted and see up to three upgraded times in your quiet hours, in their own language. No account, no app.": "Sceglie il servizio che voleva e vede fino a tre orari con extra nei tuoi orari tranquilli, nella sua lingua. Senza account, senza app.",
   "You confirm": "Tu confermi",
-  "You get an email, confirm with one tap, and send the ready-made message by WhatsApp, text or email. Confirmed appointments appear in your calendar.": "Ricevi un’email, confermi con un tocco e invii il messaggio già pronto via WhatsApp, SMS o email. Gli appuntamenti confermati compaiono nel tuo calendario.",
   "Rules {product} never breaks": "Le regole che {product} non infrange mai",
   "Same price, every time": "Sempre lo stesso prezzo",
-  "The client pays exactly your listed price. {product} cannot create a discount, and the database refuses one even if someone tries.": "Il cliente paga esattamente il tuo prezzo di listino. {product} non può creare sconti, e il database li rifiuta anche se qualcuno ci prova.",
   "Noticeably more care": "Molta più cura",
   "Every offer adds at least 30% more time, using upgrades you choose: a scalp massage, a treatment, a longer finish.": "Ogni offerta aggiunge almeno il 30% di tempo, con extra scelti da te: un massaggio al cuoio capelluto, un trattamento, una piega più lunga.",
   "Only in hours you choose": "Solo negli orari che scegli tu",
   "Offers land only in the quiet hours you set, and never more at once than you have free chairs.": "Le offerte cadono solo negli orari tranquilli che imposti e mai più di quanti posti liberi hai.",
   "You stay in charge": "Decidi tu",
   "Nothing is booked until you confirm it. Client details are deleted {days} days after the appointment.": "Nulla è prenotato finché non lo confermi. I dati dei clienti vengono cancellati {days} giorni dopo l’appuntamento.",
-  "One account, three levels": "Un account, tre livelli",
-  "Start with one location. The next levels switch on as your business grows.": "Inizia con una sede. I livelli successivi si attivano man mano che la tua attività cresce.",
   "Coming": "In arrivo",
-  "{product} turns “fully booked” into an upgraded booking in your quiet hours, at your normal price. Never a discount.": "{product} trasforma «al completo» in una prenotazione arricchita nei tuoi orari tranquilli, al tuo prezzo normale. Mai uno sconto.",
   "Skip to content": "Vai al contenuto",
   "Privacy": "Privacy",
   "Terms": "Termini",
@@ -4137,7 +4458,6 @@ const __default = {
   "Please correct the highlighted field.": "Correggi il campo evidenziato.",
   "Please correct the {n} highlighted fields.": "Correggi i {n} campi evidenziati.",
   "Fully booked when you wanted to come in? Choose your service and we will offer you a calmer time with extra care included, at the same price.": "Al completo nell’orario che volevi? Scegli il tuo servizio e ti proporremo un momento più tranquillo con cure extra incluse, allo stesso prezzo.",
-  "Prices are the salon’s standard prices. Upgraded appointments never cost more, or less.": "I prezzi sono quelli abituali del salone. Gli appuntamenti arricchiti non costano mai di più, né di meno.",
   "{salon} is not taking requests through this page yet.": "{salon} non accetta ancora richieste tramite questa pagina.",
   "Request an appointment": "Richiedi un appuntamento",
   "{salon} uses this to confirm your appointment. Please include the country code with a phone number, for example +44.": "{salon} lo usa per confermare il tuo appuntamento. Se indichi un numero di telefono, includi il prefisso internazionale, per esempio +39.",
@@ -4233,7 +4553,6 @@ const __default = {
   "Deletes your salon, services, requests and client details permanently. This cannot be undone.": "Elimina definitivamente il tuo salone, i servizi, le richieste e i dati dei clienti. L’operazione non si può annullare.",
   "Your password": "La tua password",
   "Delete account and all data": "Elimina l’account e tutti i dati",
-  "One account, three levels.": "Un account, tre livelli.",
   "Subscription": "Abbonamento",
   "Subscribe: {price}": "Abbonati: {price}",
   "Subscribe": "Abbonati",
@@ -4250,7 +4569,6 @@ const __default = {
   "was {price}": "prima {price}",
   "Upgrade {id} switched on": "Extra {id} attivato",
   "Upgrade {id} switched off": "Extra {id} disattivato",
-  "Each entry carries the fingerprint of the one before it, so a changed or deleted entry breaks the chain.": "Ogni voce contiene l’impronta di quella precedente, quindi una voce modificata o eliminata spezza la catena.",
   "Chain broken at entry {id}. An entry was changed or removed outside the app.": "Catena interrotta alla voce {id}. Una voce è stata modificata o rimossa al di fuori dell’app.",
   "Latest fingerprint:": "Ultima impronta:",
   "Free trial until {date}.": "Prova gratuita fino al {date}.",
@@ -4289,13 +4607,8 @@ const __default = {
   "Chain intact: {n} entry checked, none changed.": "Catena integra: {n} voce verificata, nessuna modificata.",
   "Chain intact: {n} entries checked, none changed.": "Catena integra: {n} voci verificate, nessuna modificata.",
   "Booking page, “fully booked” message": "Pagina di prenotazione, messaggio «al completo»",
-  "Fully booked at the time you wanted? Get a longer, upgraded appointment at the same price: {url}": "Al completo nell’orario che volevi? Ottieni un appuntamento più lungo e arricchito allo stesso prezzo: {url}",
   "Instagram or Facebook bio": "Bio di Instagram o Facebook",
-  "Fully booked? Upgraded appointments, same price: {url}": "Al completo? Appuntamenti arricchiti, stesso prezzo: {url}",
   "Auto-reply for messages": "Risposta automatica ai messaggi",
-  "Thanks for your message! If we’re fully booked when you’d like to come, {salon} can offer you a calmer time with extra care included, at the same price. Pick one here: {url}": "Grazie per il tuo messaggio! Se siamo al completo quando vorresti venire, {salon} può offrirti un momento più tranquillo con cure extra incluse, allo stesso prezzo. Scegli qui: {url}",
-  "Fully booked? See upgraded times": "Al completo? Vedi gli orari con extra",
-  "Put your link wherever clients find you fully booked. Texts below are in the language of your request page: {language}.": "Metti il tuo link ovunque i clienti vedano che sei al completo. I testi qui sotto sono nella lingua della tua pagina delle richieste: {language}.",
   "Your link": "Il tuo link",
   "Copy link": "Copia link",
   "Open page": "Apri la pagina",
@@ -4310,7 +4623,6 @@ const __default = {
   "Paste this code into your website where clients see that you are fully booked.": "Incolla questo codice nel tuo sito, dove i clienti vedono che sei al completo.",
   "Copy code": "Copia codice",
   "Fully booked?": "Al completo?",
-  "Scan for a longer, upgraded appointment in a calmer hour, at the same price.": "Inquadra il codice per un appuntamento più lungo e arricchito in un orario più tranquillo, allo stesso prezzo.",
   "Print poster": "Stampa poster",
   "Back": "Indietro",
   "Appointment canceled": "Appuntamento annullato",
@@ -4340,7 +4652,6 @@ const __default = {
   "No blocked times.": "Nessun orario bloccato.",
   "This block overlaps a reservation. Handle the reservation first.": "Questo blocco si sovrappone a una prenotazione. Gestisci prima la prenotazione.",
   "Change appointment": "Modifica appuntamento",
-  "Your current appointment stays reserved until you choose a new time. The salon must confirm the change.": "L’appuntamento attuale resta prenotato finché non scegli un nuovo orario. Il salone deve confermare la modifica.",
   "Cancellation notice (minutes)": "Preavviso di annullamento (minuti)",
   "Request hold (hours)": "Durata della riserva (ore)",
   "Please contact the salon to change this appointment.": "Contatta il salone per modificare questo appuntamento.",
@@ -4362,9 +4673,127 @@ const __default = {
   "Booked value": "Valore prenotato",
   "Booked value is not collected revenue. Mark completed services in Appointments.": "Il valore prenotato non è un ricavo incassato. Segna i servizi completati in Appuntamenti.",
   "Completed service value": "Valore dei servizi completati",
-  "Request hold: {hours} hours. Changes and cancellations close {minutes} minutes before the appointment.": "Riserva della richiesta: {hours} ore. Modifiche e annullamenti si chiudono {minutes} minuti prima dell’appuntamento.",
   "Booking policy": "Regole di prenotazione",
-  "Unanswered requests release their reserved time when the hold expires.": "Le richieste senza risposta liberano l’orario riservato allo scadere della riserva."
+  "Unanswered requests release their reserved time when the hold expires.": "Le richieste senza risposta liberano l’orario riservato allo scadere della riserva.",
+  "Connection unavailable.": "Collegamento non disponibile.",
+  "Requests from the last 90 days": "Richieste degli ultimi 90 giorni",
+  "Pilot": "Fase pilota",
+  "From waitlist": "Dalla lista d’attesa",
+  "Connections": "Collegamenti",
+  "Completed service value excludes cancellations and no-shows. Payments are not tracked.": "Il valore dei servizi effettuati esclude annullamenti e assenze. I pagamenti non vengono registrati.",
+  "Value per completed hour": "Valore per ora lavorata",
+  "Extra minutes delivered": "Minuti extra effettuati",
+  "Referred elsewhere": "Richieste inoltrate",
+  "Ranking": "Classifica",
+  "Completions raise priority. Declines, expirations and salon cancellations lower it. Client cancellations and no-shows are excluded.": "I servizi effettuati aumentano la priorità. Rifiuti, scadenze e annullamenti del salone la riducono. Sono esclusi assenze e annullamenti dei clienti.",
+  "Missed": "Perse",
+  "Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.": "Relay collega le filiali. Nexus collega saloni indipendenti. Ogni collegamento è a senso unico.",
+  "Invite a salon": "Invita un salone",
+  "Salon code after /s/": "Codice del salone dopo /s/",
+  "Review connection": "Verifica collegamento",
+  "Awaiting approval": "In attesa di approvazione",
+  "Check service terms, existing connections and limits.": "Verifica condizioni del servizio, collegamenti e limiti.",
+  "Cancel": "Annulla",
+  "Send a request to leave the waitlist. The salon still needs to confirm.": "Invia una richiesta per uscire dalla lista d’attesa. Il salone deve ancora confermare.",
+  "Leave the waitlist": "Esci dalla lista d’attesa",
+  "Only the receiving salon gets your contact details. The referring salon sees counts only.": "Solo il salone destinatario riceve i tuoi recapiti. Il salone di origine vede solo i totali.",
+  "Up to three destinations per service and ten unanswered invitations at a time. Invitations expire after seven days. Either owner can disconnect without canceling existing appointments.": "Fino a tre destinazioni per servizio e dieci inviti senza risposta alla volta. Gli inviti scadono dopo sette giorni. Entrambi i titolari possono scollegarsi senza annullare gli appuntamenti esistenti.",
+  "Block this salon? Its invitations are removed and it cannot invite you again until you unblock it.": "Bloccare questo salone? I suoi inviti vengono rimossi e non potrà invitarti di nuovo finché non lo sblocchi.",
+  "Block salon": "Blocca salone",
+  "Blocked salons": "Saloni bloccati",
+  "Unblock": "Sblocca",
+  "Each entry carries the fingerprint of the one before it, so changing or removing an earlier entry breaks the chain. Keep a copy of the latest fingerprint to notice if newer entries are removed.": "Ogni voce contiene l’impronta di quella precedente, quindi modificare o eliminare una voce precedente spezza la catena. Conserva una copia dell’ultima impronta per accorgerti se vengono eliminate voci più recenti.",
+  "This log is signed, but this server is missing its secret key, so it cannot be checked.": "Questo registro è firmato, ma a questo server manca la chiave segreta, quindi non può essere verificato.",
+  "Entries are signed with the server’s secret key, so they cannot be rewritten from the database alone.": "Le voci sono firmate con la chiave segreta del server, quindi non possono essere riscritte solo dal database.",
+  "Entries written before signing was switched on are not signed yet. Your next change signs the log.": "Le voci scritte prima dell’attivazione della firma non sono ancora firmate. La tua prossima modifica firma il registro.",
+  "Entries are not signed: this server has no secret key.": "Le voci non sono firmate: questo server non ha una chiave segreta.",
+  "Connection invitation sent": "Invito di collegamento inviato",
+  "Connection confirmed": "Collegamento confermato",
+  "Connection removed": "Collegamento rimosso",
+  "Salon blocked": "Salone bloccato",
+  "Salon unblocked": "Salone sbloccato",
+  "Each opening of a page counts as one view.": "Ogni apertura di una pagina conta come una visualizzazione.",
+  "Offer page views": "Visualizzazioni della pagina delle offerte",
+  "Request already received": "Richiesta già ricevuta",
+  "Salon page views": "Visualizzazioni della pagina del salone",
+  "The salon received your earlier request. You do not need to send it again.": "Il salone ha ricevuto la tua richiesta precedente. Non occorre inviarla di nuovo.",
+  "Try a partner booking (English demo)": "Prova una prenotazione presso un partner (demo in inglese)",
+  "Canceled by": "Annullato da",
+  "Check that both services include the same work. Each salon chooses its own extra care.": "Verifica che i servizi includano le stesse prestazioni. Ogni salone sceglie i propri extra.",
+  "Choose only the same treatment under a different name. Check what is included before approving.": "Scegli solo lo stesso trattamento con un altro nome. Verifica cosa comprende prima di approvare.",
+  "Sending a change releases your old time immediately. The new time needs confirmation.": "Quando invii la modifica, il vecchio orario si libera subito. Il nuovo deve essere confermato.",
+  "Held for up to {hours} hours or until the start, whichever comes first. After confirmation, allow {minutes} minutes for changes or cancellations.": "L’orario resta bloccato per un massimo di {hours} ore e comunque non oltre l’inizio. Dopo la conferma, servono {minutes} minuti di preavviso per modifiche o disdette.",
+  "The service has changed. Review it before joining the waitlist.": "Il servizio è cambiato. Controllalo prima di iscriverti alla lista d’attesa.",
+  "Hair mask & extended styling": "Maschera per capelli e styling prolungato",
+  "Repair treatment & extended styling": "Trattamento riparatore e styling prolungato",
+  "Hot towel treatment & beard oil": "Panno caldo e olio da barba",
+  "Aftershave care": "Trattamento dopobarba",
+  "Foot massage": "Massaggio ai piedi",
+  "Foot mask & massage": "Maschera e massaggio ai piedi",
+  "Brow styling": "Styling sopracciglia",
+  "Soothing aftercare": "Trattamento lenitivo finale",
+  "No matching window of {total}.": "Nessuna fascia adatta di {total}.",
+  "Listed value per hour": "Valore orario a prezzo di listino",
+  "Can be combined with other checked upgrades.": "Combinabile con altri extra selezionati.",
+  "Choose care that adds at least {pct}% to the service. Only combine treatments that can be delivered together.": "Scegli extra che allunghino il servizio almeno del {pct}%. Combina solo trattamenti compatibili.",
+  "Review required. Edit and save the service before use.": "Verifica necessaria. Scegli e salva il servizio prima dell’uso.",
+  "Each upgrade belongs only to the service above it. Untick a service to skip both.": "Ogni extra vale solo per il servizio qui sopra. Deseleziona il servizio per escludere entrambi.",
+  "Count only staffed places with the right equipment. Overlapping windows share capacity.": "Conta solo le postazioni con personale e attrezzature adeguati. Le fasce sovrapposte condividono la capacità.",
+  "Hi {name}, this is {salon}. Please check your private waitlist link for {service} or reply to us. We still need to confirm the time.": "Ciao {name}, siamo {salon}. Controlla il tuo link privato della lista d’attesa per {service} o rispondici. Dobbiamo ancora confermare l’orario.",
+  "Held until": "Bloccato fino al",
+  "Closing stops this client from requesting a time through this link. Continue?": "Dopo la chiusura, il cliente non potrà più richiedere un orario con questo link. Continuare?",
+  "Close waitlist entry": "Chiudi la richiesta in lista d’attesa",
+  "Saturday is full. Tuesday has room.": "Sabato al completo. Martedì c’è posto.",
+  "When the requested time is taken, send a {product} link. Offer extra care in a quiet hour at the usual price. You confirm each visit.": "Se l’orario richiesto è occupato, invia un link {product}. Offri una cura in più nelle ore tranquille al prezzo abituale. Confermi tu ogni visita.",
+  "The client picks a time": "Il cliente sceglie un orario",
+  "Clients see the extra care, the finish time and the price. They can also wait for another opening.": "I clienti vedono il trattamento extra, l’ora di fine e il prezzo. Possono anche aspettare un altro orario.",
+  "{product} keeps the listed service price. You collect payment at the salon.": "{product} mantiene il prezzo di listino. Incassi in salone.",
+  "None of these times work? Join the waitlist.": "Nessun orario va bene? Iscriviti alla lista d’attesa.",
+  "No time is reserved. The salon will check the current price and availability with you.": "Non è stato riservato alcun orario. Il salone verificherà con te il prezzo attuale e la disponibilità.",
+  "Finish by": "Fine entro",
+  "Changing currency keeps the same numbers. Check every menu price before confirming.": "Cambiando valuta i numeri restano invariati. Verifica tutti i prezzi prima di confermare.",
+  "Keep these amounts in {currency}.": "Mantieni questi importi in {currency}.",
+  "Use whole amounts for this currency. Check all service prices first.": "Usa importi interi per questa valuta. Controlla prima tutti i prezzi.",
+  "Reload the setup page to check which treatment goes with each service.": "Ricarica la pagina di configurazione per verificare il trattamento associato a ogni servizio.",
+  "Calendar unavailable. No time was confirmed. Please try again.": "Calendario non disponibile. Nessun orario confermato. Riprova.",
+  "The calendar has changed. Check this time before confirming.": "Il calendario è cambiato. Controlla l’orario prima di confermare.",
+  "Use the private link and the same phone or email you gave the salon.": "Usa il link privato e lo stesso telefono o indirizzo e-mail fornito al salone.",
+  "This time is free. Use the regular booking process.": "Questo orario è libero. Usa la prenotazione normale.",
+  "Confirm that the requested time is unavailable.": "Conferma che l’orario richiesto non è disponibile.",
+  "An invitation is active, recently used, or already issued for this enquiry.": "Un invito è attivo, usato di recente o già emesso per questa richiesta.",
+  "Resolve open visits and referral fees before deleting this account.": "Gestisci gli appuntamenti e le commissioni in sospeso prima di eliminare l’account.",
+  "Referral fees": "Commissioni di segnalazione",
+  "Only completed Nexus visits earn a fee. Pay the other salon directly. Only the referring owner can acknowledge receipt.": "Solo le visite Nexus completate generano una commissione. Paga direttamente l’altro salone. Solo il titolare che ha segnalato il cliente può confermare l’incasso.",
+  "Relay matches price and duration. Nexus can offer a longer service or a lower listed price. Verify the work, currency and time zone.": "Relay mantiene prezzo e durata. Nexus consente una durata maggiore o un prezzo di listino inferiore. Verifica prestazione, valuta e fuso orario.",
+  "Due to you": "Da ricevere",
+  "You owe": "Da pagare",
+  "I received this payment.": "Ho ricevuto questo pagamento.",
+  "Invite a new location": "Invita una nuova sede",
+  "Share a private introduction with one owner. Both owners must still approve each service.": "Condividi il link privato con un titolare. Entrambi devono ancora approvare ogni servizio.",
+  "Create private link": "Crea link privato",
+  "Introduce your salon to this owner. No services or client details are shared automatically.": "Presenta il tuo salone a questo titolare. Nessun servizio o dato dei clienti viene condiviso automaticamente.",
+  "Introduce my salon": "Presenta il mio salone",
+  "This public page is for the waitlist. Extra care requires a private invitation.": "Questa pagina pubblica è per la lista d’attesa. Il trattamento extra richiede un invito privato.",
+  "Missed booking": "Orario occupato",
+  "Private invitation": "Invito privato",
+  "Send only to this client. One request within 24 hours. Use the same phone or email.": "Invia solo a questo cliente. Una richiesta entro 24 ore con lo stesso telefono o indirizzo e-mail.",
+  "Your requested time was taken. See other times with extra care at the listed price. {url}": "L’orario richiesto era occupato. Scopri altri orari con un trattamento extra al prezzo di listino. {url}",
+  "Requested time": "Orario richiesto",
+  "Offer extra care only after a missed booking. The same contact can use one invitation per salon in 30 days.": "Offri il trattamento extra solo se l’orario è occupato. Un invito per contatto e salone ogni 30 giorni.",
+  "Google Calendar checks this time and records confirmed visits.": "Google Calendar verifica l’orario e registra le visite confermate.",
+  "Check your main calendar first.": "Controlla prima il calendario principale.",
+  "One connected calendar reserves one resource. Confirm in RRN. Check external changes here.": "Un calendario collegato prenota una risorsa. Conferma in RRN. Controlla qui le modifiche esterne.",
+  "Check calendar": "Controlla calendario",
+  "Connection ID": "ID connessione",
+  "Check staff and equipment. A connected calendar is updated on confirmation.": "Verifica personale e attrezzature. Il calendario collegato si aggiorna alla conferma.",
+  "Create a private invitation for the missed time. Public links only open the waitlist.": "Crea un invito privato per l’orario occupato. I link pubblici aprono solo la lista d’attesa.",
+  "Private offers use a coded contact match for 30 days. Connected calendars receive the visit reference and times only.": "Le offerte private usano un codice di contatto per 30 giorni. I calendari collegati ricevono solo riferimento e orari.",
+  "The partner pays a referral fee after your visit. Your price includes no surcharge.": "Il partner paga una commissione dopo la visita. Nessun sovrapprezzo per te.",
+  "Other locations at this price or less": "Altre sedi a questo prezzo o meno",
+  "Check our services or join the waitlist. {url}": "Consulta i servizi o entra in lista d’attesa. {url}",
+  "Join the waitlist at {salon}. {url}": "Entra nella lista d’attesa di {salon}. {url}",
+  "Public waitlist · {language}": "Lista d’attesa pubblica · {language}",
+  "Join the waitlist for {service} at {salon} · {price}. {url}": "Lista d’attesa per {service} da {salon} · {price}. {url}",
 };
 return { default: __default };
 })();
@@ -4430,14 +4859,11 @@ const __default = {
   "When one location is full, route the client to your location or sister brand that has room, at the same price.": "Quando uma unidade lota, encaminhe o cliente para a sua unidade ou marca irmã que tiver vaga, pelo mesmo preço.",
   "Everything in Reflow": "Tudo do Reflow",
   "Overflow routed between your locations": "Excesso de demanda distribuído entre suas unidades",
-  "One view across all locations": "Uma visão de todas as unidades",
-  "Opens with the first multi-location salon": "Chega com o primeiro salão com várias unidades",
   "Partner network": "Rede de parceiros",
   "Share overflow with trusted partner businesses. Priority is earned through reliability, never bought.": "Compartilhe o excesso de demanda com parceiros de confiança. A prioridade se conquista com confiabilidade, nunca se compra.",
   "Everything in Relay": "Tudo do Relay",
   "Overflow shared with partner businesses": "Excesso de demanda compartilhado com parceiros",
   "Trust-based priority": "Prioridade baseada em confiança",
-  "Later": "Mais adiante",
   "This page does not exist.": "Esta página não existe.",
   "That user does not exist.": "Este usuário não existe.",
   "Create your own account": "Crie sua própria conta",
@@ -4536,7 +4962,6 @@ const __default = {
   "Highlights": "Luzes",
   "Deep conditioning treatment": "Hidratação profunda",
   "Scalp massage": "Massagem no couro cabeludo",
-  "Gloss treatment": "Banho de brilho",
   "Extended styling": "Finalização caprichada",
   "Barbershop": "Barbearia",
   "Haircut": "Corte de cabelo",
@@ -4544,8 +4969,6 @@ const __default = {
   "Haircut & beard": "Cabelo e barba",
   "Hot towel shave": "Barba com toalha quente",
   "Hot towel treatment": "Toalha quente",
-  "Beard oil treatment": "Hidratação com óleo de barba",
-  "Face mask": "Máscara facial",
   "Nail studio": "Esmalteria",
   "Gel manicure": "Manicure em gel",
   "Classic manicure": "Manicure tradicional",
@@ -4553,8 +4976,6 @@ const __default = {
   "Gel pedicure": "Pedicure em gel",
   "Hand massage": "Massagem nas mãos",
   "Paraffin treatment": "Parafina",
-  "Cuticle care": "Cuidado das cutículas",
-  "Nail art accent": "Detalhe de nail art",
   "Beauty & spa": "Estética e spa",
   "Classic facial": "Limpeza de pele clássica",
   "Relaxing massage": "Massagem relaxante",
@@ -4618,7 +5039,6 @@ const __default = {
   "No services yet. Start from a template, or add the ones clients most often find fully booked.": "Ainda não há serviços. Comece com um modelo ou adicione aqueles em que sua agenda mais costuma lotar.",
   "Can be added to": "Pode ser adicionado a",
   "All services": "Todos os serviços",
-  "Extra care you can give when a chair is free: a scalp massage, a treatment, a longer finish. Each offer combines the fewest upgrades needed to add at least {pct}% more time.": "Cuidados extras que você pode oferecer quando há uma vaga livre: uma massagem no couro cabeludo, um tratamento, uma finalização mais longa. Cada oferta combina o menor número de upgrades necessário para somar pelo menos {pct}% a mais de tempo.",
   "Add an upgrade": "Adicionar um upgrade",
   "Add upgrade": "Adicionar upgrade",
   "Your upgrades": "Seus upgrades",
@@ -4633,10 +5053,7 @@ const __default = {
   "Pick the closest salon type. You will see its usual services and upgrades, enter your own prices, and can change everything later.": "Escolha o tipo de salão mais parecido com o seu. Você verá os serviços e upgrades mais comuns, informará seus próprios preços e poderá mudar tudo depois.",
   "Or add services one by one": "Ou adicione os serviços um por um",
   "Untick what you do not offer, adjust names and minutes, and enter your prices. Clients always pay exactly these prices.": "Desmarque o que você não oferece, ajuste nomes e minutos e informe seus preços. Os clientes sempre pagam exatamente esses preços.",
-  "Offer": "Oferecer",
-  "Extra care added to an offer so that it lasts at least {pct}% longer.": "Cuidados extras somados a uma oferta para que ela dure pelo menos {pct}% a mais.",
   "Quiet hours": "Horários tranquilos",
-  "When do you usually have a free chair? You can add more times later.": "Quando você costuma ter uma vaga livre? Você pode adicionar mais horários depois.",
   "Days": "Dias",
   "From": "Das",
   "Until": "Até",
@@ -4644,7 +5061,6 @@ const __default = {
   "Text message": "SMS",
   "Details erased": "Dados apagados",
   "Hi {name}, your appointment at {salon} is confirmed: {date} at {time}. {what} ({length}) for {price}, your usual price. Reference {ref}.": "Oi, {name}! Seu horário em {salon} está confirmado: {date}, às {time}. {what} ({length}) por {price}, o seu preço de sempre. Referência {ref}.",
-  "Hi {name}, this is {salon}. A place has opened up for {service}:": "Oi, {name}! Aqui é {salon}. Abriu uma vaga para {service}:",
   "Waitlist": "Lista de espera",
   "Waiting for you": "Aguardando você",
   "standard price": "preço normal",
@@ -4654,12 +5070,7 @@ const __default = {
   "Message for the client": "Mensagem para o cliente",
   "Copy message": "Copiar mensagem",
   "Reference {ref}, received {date}": "Referência {ref}, recebido em {date}",
-  "Mark as contacted": "Marcar como contatado",
-  "Visits to your page": "Visitas à sua página",
-  "Saw upgraded times": "Viram horários com upgrade",
-  "Sent a request": "Enviaram um pedido",
   "Last 30 days": "Últimos 30 dias",
-  "{pct}% of the step before": "{pct}% da etapa anterior",
   "Joined the waitlist: {n}. Times no upgraded slot was free: {m}.": "Entraram na lista de espera: {n}. Vezes sem nenhum horário com upgrade livre: {m}.",
   "Add the services clients book": "Adicione os serviços que os clientes agendam",
   "Pick your salon type and enter your prices": "Escolha o tipo de salão e informe seus preços",
@@ -4673,7 +5084,6 @@ const __default = {
   "Requests received": "Pedidos recebidos",
   "Discount given": "Descontos concedidos",
   "No requests waiting.": "Nenhum pedido aguardando.",
-  "Share your link where clients find you fully booked.": "Compartilhe seu link onde os clientes veem que sua agenda está lotada.",
   "Finish the steps above, then share your link.": "Conclua as etapas acima e depois compartilhe seu link.",
   "Coming up": "Próximos horários",
   "Confirmed appointments from your request page appear here and in your calendar feed (see Settings).": "Os horários confirmados pela sua página de pedidos aparecem aqui e na sua agenda assinada (veja Configurações).",
@@ -4683,7 +5093,6 @@ const __default = {
   "Your appointment at {salon}": "Seu horário em {salon}",
   "Confirmed. The client’s page now shows it as confirmed.": "Confirmado. A página do cliente já mostra o horário como confirmado.",
   "Declined. The client’s page now offers them another time.": "Recusado. A página do cliente agora oferece outro horário.",
-  "Marked as contacted.": "Marcado como contatado.",
   "That time is already at capacity. Add free chairs in Quiet hours to confirm it, or decline it.": "Esse horário já está lotado. Adicione vagas livres em Horários tranquilos para confirmá-lo, ou recuse.",
   "That request was already answered.": "Esse pedido já foi respondido.",
   "Service added.": "Serviço adicionado.",
@@ -4700,16 +5109,13 @@ const __default = {
   "Password changed. Other devices have been logged out.": "Senha alterada. Os outros dispositivos foram desconectados.",
   "Noted. You will hear from us when it opens.": "Anotado. Avisaremos quando estiver disponível.",
   "Your account is ready. A few short steps and your request page is live.": "Sua conta está pronta. Mais alguns passos rápidos e sua página de pedidos estará no ar.",
-  "Your services, upgrades and quiet hours are set up. Your request page is live.": "Seus serviços, upgrades e horários tranquilos estão configurados. Sua página de pedidos está no ar.",
   "New calendar address created. The old one no longer works.": "Novo endereço de agenda criado. O antigo não funciona mais.",
   "Thank you! Your subscription becomes active as soon as the payment provider confirms it.": "Obrigado! Sua assinatura fica ativa assim que o provedor de pagamento confirmar.",
   "Welcome to the demo. Everything here is sample data you can change freely.": "Boas-vindas à demonstração. Tudo aqui são dados de exemplo que você pode mudar à vontade.",
   "Declined": "Recusado",
   "Expired": "Expirado",
-  "Contacted": "Contatado",
   "Request": "Pedido",
   "Weekly view of your quiet hours": "Visão semanal dos seus horários tranquilos",
-  "The times you usually have free chairs. Offers are placed only inside these hours, and never more at once than the chairs you list.": "Os horários em que você costuma ter vagas livres. As ofertas só entram nesses horários e nunca em número maior do que as vagas que você indicar.",
   "Add quiet hours": "Adicionar horários tranquilos",
   "Your quiet hours": "Seus horários tranquilos",
   "Day": "Dia",
@@ -4721,8 +5127,6 @@ const __default = {
   "{n} chairs": "{n} vagas",
   "Start free beta": "Comece o beta grátis",
   "Try the live demo": "Experimente a demonstração",
-  "Turn “fully booked” into a booked client.": "Transforme “agenda lotada” em cliente agendado.",
-  "When a client can’t get the time they wanted, {product} offers them a longer, upgraded appointment in your quiet hours, at your normal price. Your slow afternoons fill up and you never discount.": "Quando um cliente não consegue o horário que queria, o {product} oferece um atendimento mais longo, com upgrade, nos seus horários tranquilos, pelo seu preço normal. Suas tardes paradas se enchem e você nunca dá desconto.",
   "See how it works": "Veja como funciona",
   "Example: Saturday is fully booked when the client wanted 11:00. {product} offers Tuesday 13:30 instead: cut and finish plus deep conditioning, 60 minutes instead of 45, for the same {price}.": "Exemplo: o sábado está lotado e a cliente queria às 11:00. O {product} oferece terça às 13:30: corte e finalização com hidratação profunda, 60 minutos em vez de 45, pelos mesmos {price}.",
   "Fully booked": "Lotado",
@@ -4732,24 +5136,16 @@ const __default = {
   "same {price}": "mesmo preço: {price}",
   "How it works": "Como funciona",
   "Share your link": "Compartilhe seu link",
-  "Put it where clients find you full: the “fully booked” message on your booking page, your Instagram bio, your auto-reply, a QR code at the desk.": "Coloque onde os clientes veem que você está lotado: a mensagem de “agenda lotada” da sua página de agendamento, a bio do Instagram, a resposta automática, um QR code no balcão.",
-  "The client picks an upgrade": "O cliente escolhe um upgrade",
-  "They choose the service they wanted and see up to three upgraded times in your quiet hours, in their own language. No account, no app.": "Ele escolhe o serviço que queria e vê até três horários com upgrade nos seus horários tranquilos, no próprio idioma. Sem conta, sem aplicativo.",
   "You confirm": "Você confirma",
-  "You get an email, confirm with one tap, and send the ready-made message by WhatsApp, text or email. Confirmed appointments appear in your calendar.": "Você recebe um e-mail, confirma com um toque e envia a mensagem pronta por WhatsApp, SMS ou e-mail. Os horários confirmados aparecem na sua agenda.",
   "Rules {product} never breaks": "Regras que o {product} nunca quebra",
   "Same price, every time": "Sempre o mesmo preço",
-  "The client pays exactly your listed price. {product} cannot create a discount, and the database refuses one even if someone tries.": "O cliente paga exatamente o preço da sua tabela. O {product} não consegue criar descontos, e o banco de dados recusa qualquer um, mesmo que alguém tente.",
   "Noticeably more care": "Bem mais cuidado",
   "Every offer adds at least 30% more time, using upgrades you choose: a scalp massage, a treatment, a longer finish.": "Toda oferta soma pelo menos 30% a mais de tempo, com upgrades que você escolhe: uma massagem no couro cabeludo, um tratamento, uma finalização mais longa.",
   "Only in hours you choose": "Só nos horários que você escolher",
   "Offers land only in the quiet hours you set, and never more at once than you have free chairs.": "As ofertas só caem nos horários tranquilos que você definir, e nunca em número maior do que suas vagas livres.",
   "You stay in charge": "Você no controle",
   "Nothing is booked until you confirm it. Client details are deleted {days} days after the appointment.": "Nada é agendado até você confirmar. Os dados dos clientes são excluídos {days} dias após o atendimento.",
-  "One account, three levels": "Uma conta, três níveis",
-  "Start with one location. The next levels switch on as your business grows.": "Comece com uma unidade. Os próximos níveis são liberados conforme seu negócio cresce.",
   "Coming": "Em breve",
-  "{product} turns “fully booked” into an upgraded booking in your quiet hours, at your normal price. Never a discount.": "O {product} transforma “agenda lotada” em agendamento com upgrade nos seus horários tranquilos, pelo seu preço normal. Nunca com desconto.",
   "Skip to content": "Pular para o conteúdo",
   "Privacy": "Privacidade",
   "Terms": "Termos",
@@ -4763,7 +5159,6 @@ const __default = {
   "Please correct the highlighted field.": "Corrija o campo destacado.",
   "Please correct the {n} highlighted fields.": "Corrija os {n} campos destacados.",
   "Fully booked when you wanted to come in? Choose your service and we will offer you a calmer time with extra care included, at the same price.": "Lotado no horário que você queria? Escolha seu serviço e ofereceremos um horário mais tranquilo, com cuidados extras incluídos, pelo mesmo preço.",
-  "Prices are the salon’s standard prices. Upgraded appointments never cost more, or less.": "Os preços são os preços normais do salão. Horários com upgrade nunca custam mais, nem menos.",
   "{salon} is not taking requests through this page yet.": "{salon} ainda não recebe pedidos por esta página.",
   "Request an appointment": "Pedir um horário",
   "{salon} uses this to confirm your appointment. Please include the country code with a phone number, for example +44.": "{salon} usa isso para confirmar seu horário. Se informar um telefone, inclua o código do país, por exemplo +55.",
@@ -4859,7 +5254,6 @@ const __default = {
   "Deletes your salon, services, requests and client details permanently. This cannot be undone.": "Exclui para sempre seu salão, serviços, pedidos e dados de clientes. Não dá para desfazer.",
   "Your password": "Sua senha",
   "Delete account and all data": "Excluir conta e todos os dados",
-  "One account, three levels.": "Uma conta, três níveis.",
   "Subscription": "Assinatura",
   "Subscribe: {price}": "Assinar: {price}",
   "Subscribe": "Assinar",
@@ -4876,7 +5270,6 @@ const __default = {
   "was {price}": "antes {price}",
   "Upgrade {id} switched on": "Upgrade {id} ativado",
   "Upgrade {id} switched off": "Upgrade {id} desativado",
-  "Each entry carries the fingerprint of the one before it, so a changed or deleted entry breaks the chain.": "Cada registro carrega a impressão digital do anterior, então um registro alterado ou excluído quebra a corrente.",
   "Chain broken at entry {id}. An entry was changed or removed outside the app.": "Corrente quebrada no registro {id}. Um registro foi alterado ou removido fora do aplicativo.",
   "Latest fingerprint:": "Impressão digital mais recente:",
   "Free trial until {date}.": "Teste grátis até {date}.",
@@ -4915,13 +5308,8 @@ const __default = {
   "Chain intact: {n} entry checked, none changed.": "Corrente intacta: {n} registro verificado, nenhum alterado.",
   "Chain intact: {n} entries checked, none changed.": "Corrente intacta: {n} registros verificados, nenhum alterado.",
   "Booking page, “fully booked” message": "Página de agendamento, mensagem de “agenda lotada”",
-  "Fully booked at the time you wanted? Get a longer, upgraded appointment at the same price: {url}": "Lotado no horário que você queria? Garanta um horário mais longo, com upgrade, pelo mesmo preço: {url}",
   "Instagram or Facebook bio": "Bio do Instagram ou Facebook",
-  "Fully booked? Upgraded appointments, same price: {url}": "Lotado? Horários com upgrade, mesmo preço: {url}",
   "Auto-reply for messages": "Resposta automática de mensagens",
-  "Thanks for your message! If we’re fully booked when you’d like to come, {salon} can offer you a calmer time with extra care included, at the same price. Pick one here: {url}": "Obrigado pela mensagem! Se estivermos lotados quando você quiser vir, {salon} pode oferecer um horário mais tranquilo, com cuidados extras incluídos, pelo mesmo preço. Escolha aqui: {url}",
-  "Fully booked? See upgraded times": "Lotado? Veja horários com upgrade",
-  "Put your link wherever clients find you fully booked. Texts below are in the language of your request page: {language}.": "Coloque seu link onde os clientes veem que você está lotado. Os textos abaixo estão no idioma da sua página de pedidos: {language}.",
   "Your link": "Seu link",
   "Copy link": "Copiar link",
   "Open page": "Abrir página",
@@ -4936,7 +5324,6 @@ const __default = {
   "Paste this code into your website where clients see that you are fully booked.": "Cole este código no seu site, onde os clientes veem que você está lotado.",
   "Copy code": "Copiar código",
   "Fully booked?": "Lotado?",
-  "Scan for a longer, upgraded appointment in a calmer hour, at the same price.": "Escaneie para um horário mais longo, com upgrade, em um momento mais tranquilo, pelo mesmo preço.",
   "Print poster": "Imprimir cartaz",
   "Back": "Voltar",
   "Appointment canceled": "Agendamento cancelado",
@@ -4966,7 +5353,6 @@ const __default = {
   "No blocked times.": "Nenhum horário bloqueado.",
   "This block overlaps a reservation. Handle the reservation first.": "Este bloqueio coincide com uma reserva. Resolva a reserva primeiro.",
   "Change appointment": "Alterar agendamento",
-  "Your current appointment stays reserved until you choose a new time. The salon must confirm the change.": "Seu agendamento atual permanece reservado até você escolher um novo horário. O salão deve confirmar a alteração.",
   "Cancellation notice (minutes)": "Antecedência para cancelar (minutos)",
   "Request hold (hours)": "Duração da reserva provisória (horas)",
   "Please contact the salon to change this appointment.": "Entre em contato com o salão para alterar este agendamento.",
@@ -4988,9 +5374,127 @@ const __default = {
   "Booked value": "Valor reservado",
   "Booked value is not collected revenue. Mark completed services in Appointments.": "O valor reservado não representa receita recebida. Marque os serviços concluídos em Agendamentos.",
   "Completed service value": "Valor dos serviços concluídos",
-  "Request hold: {hours} hours. Changes and cancellations close {minutes} minutes before the appointment.": "Reserva provisória: {hours} horas. Alterações e cancelamentos encerram {minutes} minutos antes do agendamento.",
   "Booking policy": "Política de agendamento",
-  "Unanswered requests release their reserved time when the hold expires.": "Solicitações sem resposta liberam o horário reservado quando a reserva provisória expira."
+  "Unanswered requests release their reserved time when the hold expires.": "Solicitações sem resposta liberam o horário reservado quando a reserva provisória expira.",
+  "Connection unavailable.": "Conexão indisponível.",
+  "Requests from the last 90 days": "Pedidos dos últimos 90 dias",
+  "Pilot": "Projeto piloto",
+  "From waitlist": "Da lista de espera",
+  "Connections": "Conexões",
+  "Completed service value excludes cancellations and no-shows. Payments are not tracked.": "O valor dos serviços concluídos exclui cancelamentos e faltas. Os pagamentos não são registrados.",
+  "Value per completed hour": "Valor por hora realizada",
+  "Extra minutes delivered": "Minutos extras realizados",
+  "Referred elsewhere": "Pedidos encaminhados",
+  "Ranking": "Classificação",
+  "Completions raise priority. Declines, expirations and salon cancellations lower it. Client cancellations and no-shows are excluded.": "Serviços concluídos aumentam a prioridade. Recusas, prazos vencidos e cancelamentos pelo salão a reduzem. Faltas e cancelamentos pelo cliente não contam.",
+  "Missed": "Perdidos",
+  "Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.": "O Relay conecta filiais. O Nexus conecta salões independentes. Cada conexão funciona em um sentido.",
+  "Invite a salon": "Convidar um salão",
+  "Salon code after /s/": "Código do salão após /s/",
+  "Review connection": "Revisar conexão",
+  "Awaiting approval": "Aguardando aprovação",
+  "Check service terms, existing connections and limits.": "Confira as condições do serviço, as conexões e os limites.",
+  "Cancel": "Cancelar",
+  "Send a request to leave the waitlist. The salon still needs to confirm.": "Envie um pedido para sair da lista de espera. O salão ainda precisa confirmar.",
+  "Leave the waitlist": "Sair da lista de espera",
+  "Only the receiving salon gets your contact details. The referring salon sees counts only.": "Só o salão de destino recebe seus dados de contato. O salão de origem vê apenas os totais.",
+  "Up to three destinations per service and ten unanswered invitations at a time. Invitations expire after seven days. Either owner can disconnect without canceling existing appointments.": "Até três destinos por serviço e dez convites sem resposta ao mesmo tempo. Os convites expiram em sete dias. Qualquer titular pode desconectar sem cancelar os agendamentos existentes.",
+  "Block this salon? Its invitations are removed and it cannot invite you again until you unblock it.": "Bloquear este salão? Os convites dele são removidos e ele não poderá convidar você de novo até que você o desbloqueie.",
+  "Block salon": "Bloquear salão",
+  "Blocked salons": "Salões bloqueados",
+  "Unblock": "Desbloquear",
+  "Each entry carries the fingerprint of the one before it, so changing or removing an earlier entry breaks the chain. Keep a copy of the latest fingerprint to notice if newer entries are removed.": "Cada registro carrega a impressão digital do anterior, então alterar ou excluir um registro anterior quebra a corrente. Guarde uma cópia da impressão digital mais recente para perceber se registros mais novos forem excluídos.",
+  "This log is signed, but this server is missing its secret key, so it cannot be checked.": "Este registro está assinado, mas falta a chave secreta deste servidor, então ele não pode ser verificado.",
+  "Entries are signed with the server’s secret key, so they cannot be rewritten from the database alone.": "Os registros são assinados com a chave secreta do servidor, então não podem ser reescritos apenas pelo banco de dados.",
+  "Entries written before signing was switched on are not signed yet. Your next change signs the log.": "Os registros gravados antes da ativação da assinatura ainda não estão assinados. Sua próxima alteração assina o registro.",
+  "Entries are not signed: this server has no secret key.": "Os registros não estão assinados: este servidor não tem chave secreta.",
+  "Connection invitation sent": "Convite de conexão enviado",
+  "Connection confirmed": "Conexão confirmada",
+  "Connection removed": "Conexão removida",
+  "Salon blocked": "Salão bloqueado",
+  "Salon unblocked": "Salão desbloqueado",
+  "Each opening of a page counts as one view.": "Cada vez que uma página é aberta, conta como uma visualização.",
+  "Offer page views": "Visualizações da página de ofertas",
+  "Request already received": "Solicitação já recebida",
+  "Salon page views": "Visualizações da página do salão",
+  "The salon received your earlier request. You do not need to send it again.": "O salão recebeu sua solicitação anterior. Você não precisa enviá-la novamente.",
+  "Try a partner booking (English demo)": "Experimente uma reserva em um salão parceiro (demonstração em inglês)",
+  "Canceled by": "Cancelado por",
+  "Check that both services include the same work. Each salon chooses its own extra care.": "Confira se os dois serviços incluem os mesmos procedimentos. Cada salão escolhe seus extras.",
+  "Choose only the same treatment under a different name. Check what is included before approving.": "Escolha apenas o mesmo tratamento com outro nome. Confira o que está incluído antes de aprovar.",
+  "Sending a change releases your old time immediately. The new time needs confirmation.": "Ao enviar a alteração, você libera o horário anterior imediatamente. O novo precisa de confirmação.",
+  "Held for up to {hours} hours or until the start, whichever comes first. After confirmation, allow {minutes} minutes for changes or cancellations.": "O horário fica reservado por até {hours} horas ou até o início, o que ocorrer primeiro. Após a confirmação, avise com {minutes} minutos de antecedência para alterar ou cancelar.",
+  "The service has changed. Review it before joining the waitlist.": "O serviço mudou. Confira antes de entrar na lista de espera.",
+  "Hair mask & extended styling": "Máscara capilar e finalização prolongada",
+  "Repair treatment & extended styling": "Tratamento reparador e finalização prolongada",
+  "Hot towel treatment & beard oil": "Toalha quente e óleo para barba",
+  "Aftershave care": "Cuidado pós-barba",
+  "Foot massage": "Massagem nos pés",
+  "Foot mask & massage": "Máscara e massagem nos pés",
+  "Brow styling": "Design de sobrancelhas",
+  "Soothing aftercare": "Cuidado calmante após a sessão",
+  "No matching window of {total}.": "Nenhum horário adequado de {total}.",
+  "Listed value per hour": "Valor por hora pelo preço de tabela",
+  "Can be combined with other checked upgrades.": "Pode ser combinado com outros extras marcados.",
+  "Choose care that adds at least {pct}% to the service. Only combine treatments that can be delivered together.": "Escolha extras que aumentem a duração em pelo menos {pct}%. Combine apenas tratamentos compatíveis.",
+  "Review required. Edit and save the service before use.": "Revisão necessária. Escolha e salve o serviço antes de usar.",
+  "Each upgrade belongs only to the service above it. Untick a service to skip both.": "Cada extra vale apenas para o serviço logo acima. Desmarque o serviço para ignorar os dois.",
+  "Count only staffed places with the right equipment. Overlapping windows share capacity.": "Conte apenas os lugares com profissionais e equipamentos adequados. Horários sobrepostos compartilham a capacidade.",
+  "Hi {name}, this is {salon}. Please check your private waitlist link for {service} or reply to us. We still need to confirm the time.": "Olá, {name}, aqui é {salon}. Confira seu link privado da lista de espera para {service} ou responda a esta mensagem. Ainda precisamos confirmar o horário.",
+  "Held until": "Reservado até",
+  "Closing stops this client from requesting a time through this link. Continue?": "Ao encerrar, o cliente não poderá mais pedir um horário por este link. Continuar?",
+  "Close waitlist entry": "Encerrar solicitação em espera",
+  "Saturday is full. Tuesday has room.": "Sábado lotado. Terça tem vaga.",
+  "When the requested time is taken, send a {product} link. Offer extra care in a quiet hour at the usual price. You confirm each visit.": "Se o horário desejado estiver ocupado, envie um link do {product}. Ofereça um cuidado extra em um horário tranquilo pelo preço habitual. Você confirma cada visita.",
+  "The client picks a time": "O cliente escolhe o horário",
+  "Clients see the extra care, the finish time and the price. They can also wait for another opening.": "Os clientes veem o cuidado extra, a hora de término e o preço. Também podem esperar outro horário.",
+  "{product} keeps the listed service price. You collect payment at the salon.": "O {product} mantém o preço de tabela. Você recebe no salão.",
+  "None of these times work? Join the waitlist.": "Nenhum horário serve? Entre na lista de espera.",
+  "No time is reserved. The salon will check the current price and availability with you.": "Nenhum horário foi reservado. O salão vai conferir com você o preço atual e a disponibilidade.",
+  "Finish by": "Terminar até",
+  "Changing currency keeps the same numbers. Check every menu price before confirming.": "Os valores numéricos permanecem iguais ao mudar a moeda. Confira todos os preços antes de confirmar.",
+  "Keep these amounts in {currency}.": "Manter estes valores em {currency}.",
+  "Use whole amounts for this currency. Check all service prices first.": "Use valores inteiros para esta moeda. Confira todos os preços antes.",
+  "Reload the setup page to check which treatment goes with each service.": "Recarregue a página de configuração para conferir o tratamento de cada serviço.",
+  "Calendar unavailable. No time was confirmed. Please try again.": "Agenda indisponível. Nenhum horário confirmado. Tente novamente.",
+  "The calendar has changed. Check this time before confirming.": "A agenda mudou. Confira o horário antes de confirmar.",
+  "Use the private link and the same phone or email you gave the salon.": "Use o link privado e o mesmo telefone ou e-mail informado ao salão.",
+  "This time is free. Use the regular booking process.": "Este horário está livre. Use o agendamento normal.",
+  "Confirm that the requested time is unavailable.": "Confirme que o horário solicitado está ocupado.",
+  "An invitation is active, recently used, or already issued for this enquiry.": "Há um convite ativo, usado recentemente ou já emitido para este pedido.",
+  "Resolve open visits and referral fees before deleting this account.": "Resolva os atendimentos e as comissões em aberto antes de excluir a conta.",
+  "Referral fees": "Comissões por indicação",
+  "Only completed Nexus visits earn a fee. Pay the other salon directly. Only the referring owner can acknowledge receipt.": "Somente visitas Nexus concluídas geram comissão. Pague diretamente ao outro salão. Só o proprietário que indicou o cliente pode confirmar o recebimento.",
+  "Relay matches price and duration. Nexus can offer a longer service or a lower listed price. Verify the work, currency and time zone.": "Relay mantém o preço e a duração. Nexus permite serviço mais longo ou preço menor. Confira serviço, moeda e fuso horário.",
+  "Due to you": "A receber",
+  "You owe": "A pagar",
+  "I received this payment.": "Recebi este pagamento.",
+  "Invite a new location": "Convidar outra unidade",
+  "Share a private introduction with one owner. Both owners must still approve each service.": "Compartilhe o link privado com um proprietário. Ambos ainda precisam aprovar cada serviço.",
+  "Create private link": "Criar link privado",
+  "Introduce your salon to this owner. No services or client details are shared automatically.": "Apresente seu salão a este proprietário. Serviços e dados de clientes não são compartilhados automaticamente.",
+  "Introduce my salon": "Apresentar meu salão",
+  "This public page is for the waitlist. Extra care requires a private invitation.": "Esta página pública é para a lista de espera. O cuidado extra requer convite privado.",
+  "Missed booking": "Horário ocupado",
+  "Private invitation": "Convite privado",
+  "Send only to this client. One request within 24 hours. Use the same phone or email.": "Envie apenas a este cliente. Um pedido em até 24 horas com o mesmo telefone ou e-mail.",
+  "Your requested time was taken. See other times with extra care at the listed price. {url}": "O horário escolhido estava ocupado. Veja outros horários com cuidado extra pelo preço anunciado. {url}",
+  "Requested time": "Horário solicitado",
+  "Offer extra care only after a missed booking. The same contact can use one invitation per salon in 30 days.": "Ofereça o cuidado extra só se o horário estiver ocupado. Um convite por contato e salão a cada 30 dias.",
+  "Google Calendar checks this time and records confirmed visits.": "Google Calendar verifica o horário e registra visitas confirmadas.",
+  "Check your main calendar first.": "Verifique primeiro sua agenda principal.",
+  "One connected calendar reserves one resource. Confirm in RRN. Check external changes here.": "Uma agenda conectada reserva um recurso. Confirme no RRN. Confira aqui as alterações externas.",
+  "Check calendar": "Verificar agenda",
+  "Connection ID": "ID da conexão",
+  "Check staff and equipment. A connected calendar is updated on confirmation.": "Verifique equipe e equipamentos. A agenda conectada é atualizada na confirmação.",
+  "Create a private invitation for the missed time. Public links only open the waitlist.": "Crie um convite privado para o horário ocupado. Links públicos abrem só a lista de espera.",
+  "Private offers use a coded contact match for 30 days. Connected calendars receive the visit reference and times only.": "As ofertas privadas usam um código de contato por 30 dias. As agendas conectadas recebem apenas a referência e os horários.",
+  "The partner pays a referral fee after your visit. Your price includes no surcharge.": "O parceiro paga uma comissão após a visita. Não há acréscimo no preço.",
+  "Other locations at this price or less": "Outras unidades pelo mesmo preço ou menos",
+  "Check our services or join the waitlist. {url}": "Veja os serviços ou entre na lista de espera. {url}",
+  "Join the waitlist at {salon}. {url}": "Entre na lista de espera de {salon}. {url}",
+  "Public waitlist · {language}": "Lista de espera pública · {language}",
+  "Join the waitlist for {service} at {salon} · {price}. {url}": "Lista de espera para {service} em {salon} · {price}. {url}",
 };
 return { default: __default };
 })();
@@ -5056,14 +5560,11 @@ const __default = {
   "When one location is full, route the client to your location or sister brand that has room, at the same price.": "Zit één vestiging vol, stuur de klant dan door naar je vestiging of zustermerk met plek, voor dezelfde prijs.",
   "Everything in Reflow": "Alles uit Reflow",
   "Overflow routed between your locations": "Overloop verdeeld over je vestigingen",
-  "One view across all locations": "Eén overzicht van alle vestigingen",
-  "Opens with the first multi-location salon": "Start met de eerste salon met meerdere vestigingen",
   "Partner network": "Partnernetwerk",
   "Share overflow with trusted partner businesses. Priority is earned through reliability, never bought.": "Deel overloop met betrouwbare partnerbedrijven. Voorrang verdien je met betrouwbaarheid, je koopt het nooit.",
   "Everything in Relay": "Alles uit Relay",
   "Overflow shared with partner businesses": "Overloop gedeeld met partnerbedrijven",
   "Trust-based priority": "Voorrang op basis van vertrouwen",
-  "Later": "Later",
   "This page does not exist.": "Deze pagina bestaat niet.",
   "That user does not exist.": "Deze gebruiker bestaat niet.",
   "Create your own account": "Maak je eigen account aan",
@@ -5162,7 +5663,6 @@ const __default = {
   "Highlights": "Highlights",
   "Deep conditioning treatment": "Intensieve haarkuur",
   "Scalp massage": "Hoofdhuidmassage",
-  "Gloss treatment": "Glossbehandeling",
   "Extended styling": "Uitgebreid stylen",
   "Barbershop": "Barbershop",
   "Haircut": "Knippen",
@@ -5170,8 +5670,6 @@ const __default = {
   "Haircut & beard": "Knippen & baard",
   "Hot towel shave": "Scheren met hete handdoek",
   "Hot towel treatment": "Hete handdoek",
-  "Beard oil treatment": "Baardoliebehandeling",
-  "Face mask": "Gezichtsmasker",
   "Nail studio": "Nagelstudio",
   "Gel manicure": "Gelmanicure",
   "Classic manicure": "Klassieke manicure",
@@ -5179,8 +5677,6 @@ const __default = {
   "Gel pedicure": "Gelpedicure",
   "Hand massage": "Handmassage",
   "Paraffin treatment": "Paraffinebehandeling",
-  "Cuticle care": "Nagelriemverzorging",
-  "Nail art accent": "Nail-art-accent",
   "Beauty & spa": "Beauty & spa",
   "Classic facial": "Klassieke gezichtsbehandeling",
   "Relaxing massage": "Ontspanningsmassage",
@@ -5244,7 +5740,6 @@ const __default = {
   "No services yet. Start from a template, or add the ones clients most often find fully booked.": "Nog geen behandelingen. Begin met een sjabloon, of voeg de behandelingen toe waarvoor je het vaakst volgeboekt bent.",
   "Can be added to": "Toe te voegen aan",
   "All services": "Alle behandelingen",
-  "Extra care you can give when a chair is free: a scalp massage, a treatment, a longer finish. Each offer combines the fewest upgrades needed to add at least {pct}% more time.": "Extra zorg die je kunt geven als er een plek vrij is: een hoofdhuidmassage, een behandeling, een langere afwerking. Elk aanbod combineert zo weinig mogelijk upgrades om minstens {pct}% meer tijd toe te voegen.",
   "Add an upgrade": "Upgrade toevoegen",
   "Add upgrade": "Upgrade toevoegen",
   "Your upgrades": "Je upgrades",
@@ -5259,10 +5754,7 @@ const __default = {
   "Pick the closest salon type. You will see its usual services and upgrades, enter your own prices, and can change everything later.": "Kies het type salon dat het meest op het jouwe lijkt. Je ziet de gebruikelijke behandelingen en upgrades, vult je eigen prijzen in en kunt later alles wijzigen.",
   "Or add services one by one": "Of voeg behandelingen één voor één toe",
   "Untick what you do not offer, adjust names and minutes, and enter your prices. Clients always pay exactly these prices.": "Vink uit wat je niet aanbiedt, pas namen en minuten aan en vul je prijzen in. Klanten betalen altijd precies deze prijzen.",
-  "Offer": "Aanbieden",
-  "Extra care added to an offer so that it lasts at least {pct}% longer.": "Extra zorg die aan een aanbod wordt toegevoegd, zodat het minstens {pct}% langer duurt.",
   "Quiet hours": "Rustige uren",
-  "When do you usually have a free chair? You can add more times later.": "Wanneer heb je meestal een plek vrij? Je kunt later meer tijden toevoegen.",
   "Days": "Dagen",
   "From": "Van",
   "Until": "Tot",
@@ -5270,7 +5762,6 @@ const __default = {
   "Text message": "Sms",
   "Details erased": "Gegevens gewist",
   "Hi {name}, your appointment at {salon} is confirmed: {date} at {time}. {what} ({length}) for {price}, your usual price. Reference {ref}.": "Hoi {name}, je afspraak bij {salon} is bevestigd: {date} om {time}. {what} ({length}) voor {price}, je normale prijs. Referentie {ref}.",
-  "Hi {name}, this is {salon}. A place has opened up for {service}:": "Hoi {name}, met {salon}. Er is een plek vrijgekomen voor {service}:",
   "Waitlist": "Wachtlijst",
   "Waiting for you": "Wacht op jou",
   "standard price": "normale prijs",
@@ -5280,12 +5771,7 @@ const __default = {
   "Message for the client": "Bericht voor de klant",
   "Copy message": "Bericht kopiëren",
   "Reference {ref}, received {date}": "Referentie {ref}, ontvangen op {date}",
-  "Mark as contacted": "Markeren als gecontacteerd",
-  "Visits to your page": "Bezoeken aan je pagina",
-  "Saw upgraded times": "Zagen tijden met upgrade",
-  "Sent a request": "Stuurden een aanvraag",
   "Last 30 days": "Afgelopen 30 dagen",
-  "{pct}% of the step before": "{pct}% van de vorige stap",
   "Joined the waitlist: {n}. Times no upgraded slot was free: {m}.": "Aangemeld voor de wachtlijst: {n}. Keren dat er geen tijd met upgrade vrij was: {m}.",
   "Add the services clients book": "Voeg de behandelingen toe die klanten boeken",
   "Pick your salon type and enter your prices": "Kies je type salon en vul je prijzen in",
@@ -5299,7 +5785,6 @@ const __default = {
   "Requests received": "Ontvangen aanvragen",
   "Discount given": "Gegeven korting",
   "No requests waiting.": "Geen openstaande aanvragen.",
-  "Share your link where clients find you fully booked.": "Deel je link waar klanten zien dat je volgeboekt bent.",
   "Finish the steps above, then share your link.": "Rond de stappen hierboven af en deel dan je link.",
   "Coming up": "Binnenkort",
   "Confirmed appointments from your request page appear here and in your calendar feed (see Settings).": "Bevestigde afspraken via je aanvraagpagina verschijnen hier en in je agendafeed (zie Instellingen).",
@@ -5309,7 +5794,6 @@ const __default = {
   "Your appointment at {salon}": "Je afspraak bij {salon}",
   "Confirmed. The client’s page now shows it as confirmed.": "Bevestigd. De pagina van de klant toont de afspraak nu als bevestigd.",
   "Declined. The client’s page now offers them another time.": "Afgewezen. De pagina van de klant biedt nu een ander tijdstip aan.",
-  "Marked as contacted.": "Gemarkeerd als gecontacteerd.",
   "That time is already at capacity. Add free chairs in Quiet hours to confirm it, or decline it.": "Dat tijdstip zit al vol. Voeg vrije plekken toe bij Rustige uren om het te bevestigen, of wijs het af.",
   "That request was already answered.": "Die aanvraag is al beantwoord.",
   "Service added.": "Behandeling toegevoegd.",
@@ -5326,16 +5810,13 @@ const __default = {
   "Password changed. Other devices have been logged out.": "Wachtwoord gewijzigd. Andere apparaten zijn uitgelogd.",
   "Noted. You will hear from us when it opens.": "Genoteerd. We laten het je weten zodra het beschikbaar is.",
   "Your account is ready. A few short steps and your request page is live.": "Je account is klaar. Nog een paar korte stappen en je aanvraagpagina staat online.",
-  "Your services, upgrades and quiet hours are set up. Your request page is live.": "Je behandelingen, upgrades en rustige uren zijn ingesteld. Je aanvraagpagina staat online.",
   "New calendar address created. The old one no longer works.": "Nieuw agenda-adres gemaakt. Het oude werkt niet meer.",
   "Thank you! Your subscription becomes active as soon as the payment provider confirms it.": "Bedankt! Je abonnement wordt actief zodra de betaalprovider het bevestigt.",
   "Welcome to the demo. Everything here is sample data you can change freely.": "Welkom in de demo. Alles hier is voorbeelddata die je vrij kunt aanpassen.",
   "Declined": "Afgewezen",
   "Expired": "Verlopen",
-  "Contacted": "Gecontacteerd",
   "Request": "Aanvraag",
   "Weekly view of your quiet hours": "Weekoverzicht van je rustige uren",
-  "The times you usually have free chairs. Offers are placed only inside these hours, and never more at once than the chairs you list.": "De tijden waarop je meestal vrije plekken hebt. Aanbiedingen vallen alleen binnen deze uren, en nooit meer tegelijk dan het aantal plekken dat je opgeeft.",
   "Add quiet hours": "Rustige uren toevoegen",
   "Your quiet hours": "Je rustige uren",
   "Day": "Dag",
@@ -5347,8 +5828,6 @@ const __default = {
   "{n} chairs": "{n} plekken",
   "Start free beta": "Start gratis met de bèta",
   "Try the live demo": "Probeer de live demo",
-  "Turn “fully booked” into a booked client.": "Maak van ‘volgeboekt’ een geboekte klant.",
-  "When a client can’t get the time they wanted, {product} offers them a longer, upgraded appointment in your quiet hours, at your normal price. Your slow afternoons fill up and you never discount.": "Kan een klant niet terecht op het gewenste tijdstip? Dan biedt {product} een langere afspraak met upgrade aan in je rustige uren, voor je normale prijs. Je rustige middagen lopen vol en je geeft nooit korting.",
   "See how it works": "Zo werkt het",
   "Example: Saturday is fully booked when the client wanted 11:00. {product} offers Tuesday 13:30 instead: cut and finish plus deep conditioning, 60 minutes instead of 45, for the same {price}.": "Voorbeeld: zaterdag is volgeboekt terwijl de klant om 11:00 wilde komen. {product} biedt in plaats daarvan dinsdag 13:30 aan: knippen en föhnen plus een intensieve haarkuur, 60 minuten in plaats van 45, voor dezelfde {price}.",
   "Fully booked": "Volgeboekt",
@@ -5358,24 +5837,16 @@ const __default = {
   "same {price}": "zelfde prijs: {price}",
   "How it works": "Zo werkt het",
   "Share your link": "Deel je link",
-  "Put it where clients find you full: the “fully booked” message on your booking page, your Instagram bio, your auto-reply, a QR code at the desk.": "Zet hem waar klanten zien dat je vol zit: in de ‘volgeboekt’-melding op je boekingspagina, je Instagram-bio, je automatische antwoord, een QR-code bij de balie.",
-  "The client picks an upgrade": "De klant kiest een upgrade",
-  "They choose the service they wanted and see up to three upgraded times in your quiet hours, in their own language. No account, no app.": "De klant kiest de gewenste behandeling en ziet tot drie tijden met upgrade in je rustige uren, in de eigen taal. Geen account, geen app.",
   "You confirm": "Jij bevestigt",
-  "You get an email, confirm with one tap, and send the ready-made message by WhatsApp, text or email. Confirmed appointments appear in your calendar.": "Je krijgt een e-mail, bevestigt met één tik en stuurt het kant-en-klare bericht via WhatsApp, sms of e-mail. Bevestigde afspraken verschijnen in je agenda.",
   "Rules {product} never breaks": "Regels die {product} nooit breekt",
   "Same price, every time": "Altijd dezelfde prijs",
-  "The client pays exactly your listed price. {product} cannot create a discount, and the database refuses one even if someone tries.": "De klant betaalt precies je normale prijs. {product} kan geen korting geven, en de database weigert die zelfs als iemand het probeert.",
   "Noticeably more care": "Merkbaar meer zorg",
   "Every offer adds at least 30% more time, using upgrades you choose: a scalp massage, a treatment, a longer finish.": "Elk aanbod voegt minstens 30% meer tijd toe, met upgrades die jij kiest: een hoofdhuidmassage, een behandeling, een langere afwerking.",
   "Only in hours you choose": "Alleen op uren die jij kiest",
   "Offers land only in the quiet hours you set, and never more at once than you have free chairs.": "Aanbiedingen vallen alleen in de rustige uren die jij instelt, en nooit meer tegelijk dan je vrije plekken hebt.",
   "You stay in charge": "Jij houdt de regie",
   "Nothing is booked until you confirm it. Client details are deleted {days} days after the appointment.": "Er is niets geboekt tot jij het bevestigt. Klantgegevens worden {days} dagen na de afspraak verwijderd.",
-  "One account, three levels": "Eén account, drie niveaus",
-  "Start with one location. The next levels switch on as your business grows.": "Begin met één vestiging. De volgende niveaus worden actief als je bedrijf groeit.",
   "Coming": "Binnenkort",
-  "{product} turns “fully booked” into an upgraded booking in your quiet hours, at your normal price. Never a discount.": "{product} maakt van ‘volgeboekt’ een boeking met upgrade in je rustige uren, voor je normale prijs. Nooit met korting.",
   "Skip to content": "Naar de inhoud",
   "Privacy": "Privacy",
   "Terms": "Voorwaarden",
@@ -5389,7 +5860,6 @@ const __default = {
   "Please correct the highlighted field.": "Corrigeer het gemarkeerde veld.",
   "Please correct the {n} highlighted fields.": "Corrigeer de {n} gemarkeerde velden.",
   "Fully booked when you wanted to come in? Choose your service and we will offer you a calmer time with extra care included, at the same price.": "Volgeboekt op het moment dat je wilde komen? Kies je behandeling en we bieden je een rustiger moment aan met extra zorg erbij, voor dezelfde prijs.",
-  "Prices are the salon’s standard prices. Upgraded appointments never cost more, or less.": "De prijzen zijn de normale prijzen van de salon. Afspraken met upgrade kosten nooit meer, of minder.",
   "{salon} is not taking requests through this page yet.": "{salon} neemt via deze pagina nog geen aanvragen aan.",
   "Request an appointment": "Een afspraak aanvragen",
   "{salon} uses this to confirm your appointment. Please include the country code with a phone number, for example +44.": "{salon} gebruikt dit om je afspraak te bevestigen. Zet bij een telefoonnummer de landcode erbij, bijvoorbeeld +31.",
@@ -5485,7 +5955,6 @@ const __default = {
   "Deletes your salon, services, requests and client details permanently. This cannot be undone.": "Verwijdert je salon, behandelingen, aanvragen en klantgegevens definitief. Dit kan niet ongedaan worden gemaakt.",
   "Your password": "Je wachtwoord",
   "Delete account and all data": "Account en alle gegevens verwijderen",
-  "One account, three levels.": "Eén account, drie niveaus.",
   "Subscription": "Abonnement",
   "Subscribe: {price}": "Abonneren: {price}",
   "Subscribe": "Abonneren",
@@ -5502,7 +5971,6 @@ const __default = {
   "was {price}": "was {price}",
   "Upgrade {id} switched on": "Upgrade {id} ingeschakeld",
   "Upgrade {id} switched off": "Upgrade {id} uitgeschakeld",
-  "Each entry carries the fingerprint of the one before it, so a changed or deleted entry breaks the chain.": "Elke regel bevat de vingerafdruk van de vorige, dus een gewijzigde of verwijderde regel breekt de keten.",
   "Chain broken at entry {id}. An entry was changed or removed outside the app.": "Keten verbroken bij regel {id}. Een regel is buiten de app gewijzigd of verwijderd.",
   "Latest fingerprint:": "Laatste vingerafdruk:",
   "Free trial until {date}.": "Gratis proefperiode tot {date}.",
@@ -5541,13 +6009,8 @@ const __default = {
   "Chain intact: {n} entry checked, none changed.": "Keten intact: {n} regel gecontroleerd, geen gewijzigd.",
   "Chain intact: {n} entries checked, none changed.": "Keten intact: {n} regels gecontroleerd, geen gewijzigd.",
   "Booking page, “fully booked” message": "Boekingspagina, melding ‘volgeboekt’",
-  "Fully booked at the time you wanted? Get a longer, upgraded appointment at the same price: {url}": "Volgeboekt op het tijdstip dat je wilde? Krijg een langere afspraak met upgrade voor dezelfde prijs: {url}",
   "Instagram or Facebook bio": "Instagram- of Facebook-bio",
-  "Fully booked? Upgraded appointments, same price: {url}": "Volgeboekt? Afspraken met upgrade, zelfde prijs: {url}",
   "Auto-reply for messages": "Automatisch antwoord op berichten",
-  "Thanks for your message! If we’re fully booked when you’d like to come, {salon} can offer you a calmer time with extra care included, at the same price. Pick one here: {url}": "Bedankt voor je bericht! Zijn we volgeboekt wanneer je wilt komen, dan kan {salon} je een rustiger moment aanbieden met extra zorg erbij, voor dezelfde prijs. Kies er hier een: {url}",
-  "Fully booked? See upgraded times": "Volgeboekt? Bekijk tijden met upgrade",
-  "Put your link wherever clients find you fully booked. Texts below are in the language of your request page: {language}.": "Zet je link overal waar klanten zien dat je volgeboekt bent. De teksten hieronder zijn in de taal van je aanvraagpagina: {language}.",
   "Your link": "Je link",
   "Copy link": "Link kopiëren",
   "Open page": "Pagina openen",
@@ -5562,7 +6025,6 @@ const __default = {
   "Paste this code into your website where clients see that you are fully booked.": "Plak deze code op je website, op de plek waar klanten zien dat je volgeboekt bent.",
   "Copy code": "Code kopiëren",
   "Fully booked?": "Volgeboekt?",
-  "Scan for a longer, upgraded appointment in a calmer hour, at the same price.": "Scan voor een langere afspraak met upgrade op een rustiger moment, voor dezelfde prijs.",
   "Print poster": "Poster printen",
   "Back": "Terug",
   "Appointment canceled": "Afspraak geannuleerd",
@@ -5592,7 +6054,6 @@ const __default = {
   "No blocked times.": "Geen geblokkeerde tijden.",
   "This block overlaps a reservation. Handle the reservation first.": "Deze blokkade overlapt een reservering. Handel eerst de reservering af.",
   "Change appointment": "Afspraak wijzigen",
-  "Your current appointment stays reserved until you choose a new time. The salon must confirm the change.": "Uw huidige afspraak blijft gereserveerd totdat u een nieuw tijdstip kiest. De salon moet de wijziging bevestigen.",
   "Cancellation notice (minutes)": "Annuleringstermijn (minuten)",
   "Request hold (hours)": "Vasthoudtijd van de aanvraag (uren)",
   "Please contact the salon to change this appointment.": "Neem contact op met de salon om deze afspraak te wijzigen.",
@@ -5614,9 +6075,127 @@ const __default = {
   "Booked value": "Boekingswaarde",
   "Booked value is not collected revenue. Mark completed services in Appointments.": "Boekingswaarde is geen ontvangen omzet. Markeer afgeronde diensten onder Afspraken.",
   "Completed service value": "Waarde van afgeronde diensten",
-  "Request hold: {hours} hours. Changes and cancellations close {minutes} minutes before the appointment.": "Vasthoudtijd: {hours} uur. Wijzigingen en annuleringen sluiten {minutes} minuten vóór de afspraak.",
   "Booking policy": "Boekingsbeleid",
-  "Unanswered requests release their reserved time when the hold expires.": "Onbeantwoorde aanvragen geven hun tijdslot vrij zodra de vasthoudtijd verloopt."
+  "Unanswered requests release their reserved time when the hold expires.": "Onbeantwoorde aanvragen geven hun tijdslot vrij zodra de vasthoudtijd verloopt.",
+  "Connection unavailable.": "Verbinding niet beschikbaar.",
+  "Requests from the last 90 days": "Aanvragen van de afgelopen 90 dagen",
+  "Pilot": "Proefperiode",
+  "From waitlist": "Van de wachtlijst",
+  "Connections": "Verbindingen",
+  "Completed service value excludes cancellations and no-shows. Payments are not tracked.": "Annuleringen en afwezigheid tellen niet mee in de waarde van uitgevoerde diensten. Betalingen worden niet bijgehouden.",
+  "Value per completed hour": "Waarde per gewerkt uur",
+  "Extra minutes delivered": "Geleverde extra minuten",
+  "Referred elsewhere": "Doorverwezen",
+  "Ranking": "Rangschikking",
+  "Completions raise priority. Declines, expirations and salon cancellations lower it. Client cancellations and no-shows are excluded.": "Voltooide afspraken verhogen de prioriteit. Afwijzingen, verlopen aanvragen en annuleringen door de salon verlagen die. Annuleringen door klanten en afwezigheid tellen niet mee.",
+  "Missed": "Gemist",
+  "Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.": "Relay verbindt vestigingen. Nexus verbindt onafhankelijke salons. Elke verbinding werkt in één richting.",
+  "Invite a salon": "Salon uitnodigen",
+  "Salon code after /s/": "Saloncode na /s/",
+  "Review connection": "Verbinding controleren",
+  "Awaiting approval": "Wacht op goedkeuring",
+  "Check service terms, existing connections and limits.": "Controleer de voorwaarden, verbindingen en limieten.",
+  "Cancel": "Annuleren",
+  "Send a request to leave the waitlist. The salon still needs to confirm.": "Stuur een aanvraag om de wachtlijst te verlaten. De salon moet nog bevestigen.",
+  "Leave the waitlist": "Wachtlijst verlaten",
+  "Only the receiving salon gets your contact details. The referring salon sees counts only.": "Alleen de ontvangende salon krijgt je contactgegevens. De verwijzende salon ziet alleen aantallen.",
+  "Up to three destinations per service and ten unanswered invitations at a time. Invitations expire after seven days. Either owner can disconnect without canceling existing appointments.": "Maximaal drie bestemmingen per dienst en tien onbeantwoorde uitnodigingen tegelijk. Uitnodigingen verlopen na zeven dagen. Elke eigenaar kan de verbinding verbreken zonder afspraken te annuleren.",
+  "Block this salon? Its invitations are removed and it cannot invite you again until you unblock it.": "Deze salon blokkeren? De uitnodigingen worden verwijderd en de salon kan u pas weer uitnodigen als u de blokkering opheft.",
+  "Block salon": "Salon blokkeren",
+  "Blocked salons": "Geblokkeerde salons",
+  "Unblock": "Deblokkeren",
+  "Each entry carries the fingerprint of the one before it, so changing or removing an earlier entry breaks the chain. Keep a copy of the latest fingerprint to notice if newer entries are removed.": "Elke regel bevat de vingerafdruk van de vorige, dus het wijzigen of verwijderen van een eerdere regel breekt de keten. Bewaar een kopie van de laatste vingerafdruk om te merken of nieuwere regels worden verwijderd.",
+  "This log is signed, but this server is missing its secret key, so it cannot be checked.": "Dit logboek is ondertekend, maar deze server mist zijn geheime sleutel, dus het kan niet worden gecontroleerd.",
+  "Entries are signed with the server’s secret key, so they cannot be rewritten from the database alone.": "De regels zijn ondertekend met de geheime sleutel van de server en kunnen dus niet alleen via de database worden herschreven.",
+  "Entries written before signing was switched on are not signed yet. Your next change signs the log.": "Regels van vóór het inschakelen van de ondertekening zijn nog niet ondertekend. Uw volgende wijziging ondertekent het logboek.",
+  "Entries are not signed: this server has no secret key.": "De regels zijn niet ondertekend: deze server heeft geen geheime sleutel.",
+  "Connection invitation sent": "Verbindingsuitnodiging verstuurd",
+  "Connection confirmed": "Verbinding bevestigd",
+  "Connection removed": "Verbinding verwijderd",
+  "Salon blocked": "Salon geblokkeerd",
+  "Salon unblocked": "Salon gedeblokkeerd",
+  "Each opening of a page counts as one view.": "Elke keer dat een pagina wordt geopend, telt als één weergave.",
+  "Offer page views": "Weergaven van de aanbodpagina",
+  "Request already received": "Aanvraag al ontvangen",
+  "Salon page views": "Weergaven van de salonpagina",
+  "The salon received your earlier request. You do not need to send it again.": "De salon heeft je eerdere aanvraag ontvangen. Je hoeft die niet opnieuw te versturen.",
+  "Try a partner booking (English demo)": "Probeer een boeking bij een partner (Engelse demo)",
+  "Canceled by": "Geannuleerd door",
+  "Check that both services include the same work. Each salon chooses its own extra care.": "Controleer of beide behandelingen hetzelfde omvatten. Elke salon kiest zelf de extra’s.",
+  "Choose only the same treatment under a different name. Check what is included before approving.": "Kies alleen dezelfde behandeling onder een andere naam. Controleer wat is inbegrepen voordat je akkoord gaat.",
+  "Sending a change releases your old time immediately. The new time needs confirmation.": "Zodra je de wijziging verstuurt, komt je oude tijd direct vrij. De nieuwe tijd moet nog worden bevestigd.",
+  "Held for up to {hours} hours or until the start, whichever comes first. After confirmation, allow {minutes} minutes for changes or cancellations.": "De plek blijft maximaal {hours} uur vrijgehouden, uiterlijk tot de start. Na bevestiging kun je tot {minutes} minuten voor aanvang wijzigen of annuleren.",
+  "The service has changed. Review it before joining the waitlist.": "De behandeling is gewijzigd. Controleer de gegevens voordat je op de wachtlijst gaat.",
+  "Hair mask & extended styling": "Haarmasker en uitgebreide styling",
+  "Repair treatment & extended styling": "Herstellende behandeling en uitgebreide styling",
+  "Hot towel treatment & beard oil": "Warme handdoek en baardolie",
+  "Aftershave care": "Verzorging na het scheren",
+  "Foot massage": "Voetmassage",
+  "Foot mask & massage": "Voetmasker en massage",
+  "Brow styling": "Wenkbrauwstyling",
+  "Soothing aftercare": "Kalmerende nabehandeling",
+  "No matching window of {total}.": "Geen geschikt tijdvak van {total}.",
+  "Listed value per hour": "Waarde per uur volgens de prijslijst",
+  "Can be combined with other checked upgrades.": "Te combineren met andere aangevinkte extra’s.",
+  "Choose care that adds at least {pct}% to the service. Only combine treatments that can be delivered together.": "Kies extra’s die de behandeling minstens {pct}% verlengen. Combineer alleen behandelingen die bij elkaar passen.",
+  "Review required. Edit and save the service before use.": "Controle nodig. Kies de behandeling en sla deze voor gebruik op.",
+  "Each upgrade belongs only to the service above it. Untick a service to skip both.": "Elke extra hoort alleen bij de behandeling erboven. Vink de behandeling uit om beide over te slaan.",
+  "Count only staffed places with the right equipment. Overlapping windows share capacity.": "Tel alleen plekken met beschikbaar personeel en de juiste apparatuur. Overlappende tijden delen de capaciteit.",
+  "Hi {name}, this is {salon}. Please check your private waitlist link for {service} or reply to us. We still need to confirm the time.": "Hallo {name}, met {salon}. Bekijk je privélink voor de wachtlijst voor {service} of stuur ons een bericht. We moeten de tijd nog bevestigen.",
+  "Held until": "Vrijgehouden tot",
+  "Closing stops this client from requesting a time through this link. Continue?": "Na het sluiten kan de klant via deze link geen tijd meer aanvragen. Doorgaan?",
+  "Close waitlist entry": "Wachtlijstverzoek sluiten",
+  "Saturday is full. Tuesday has room.": "Zaterdag vol. Dinsdag plek.",
+  "When the requested time is taken, send a {product} link. Offer extra care in a quiet hour at the usual price. You confirm each visit.": "Is het gewenste tijdstip bezet? Stuur een link van {product}. Bied op een rustig moment extra verzorging voor de gewone prijs. Je bevestigt elke afspraak zelf.",
+  "The client picks a time": "De klant kiest een tijd",
+  "Clients see the extra care, the finish time and the price. They can also wait for another opening.": "Klanten zien de extra verzorging, eindtijd en prijs. Ze kunnen ook op een andere plek wachten.",
+  "{product} keeps the listed service price. You collect payment at the salon.": "{product} houdt de vermelde prijs aan. Je rekent af in de salon.",
+  "None of these times work? Join the waitlist.": "Past geen van deze tijden? Meld je aan voor de wachtlijst.",
+  "No time is reserved. The salon will check the current price and availability with you.": "Er is geen tijd gereserveerd. De salon bespreekt de actuele prijs en beschikbaarheid met je.",
+  "Finish by": "Klaar vóór",
+  "Changing currency keeps the same numbers. Check every menu price before confirming.": "Bij een valutawijziging blijven de getallen gelijk. Controleer alle prijzen voor je bevestigt.",
+  "Keep these amounts in {currency}.": "Deze bedragen behouden in {currency}.",
+  "Use whole amounts for this currency. Check all service prices first.": "Gebruik voor deze valuta hele bedragen. Controleer eerst alle prijzen.",
+  "Reload the setup page to check which treatment goes with each service.": "Laad de instellingen opnieuw om te controleren welke verzorging bij elke dienst hoort.",
+  "Calendar unavailable. No time was confirmed. Please try again.": "Agenda niet beschikbaar. Er is geen afspraak bevestigd. Probeer het opnieuw.",
+  "The calendar has changed. Check this time before confirming.": "De agenda is gewijzigd. Controleer het tijdstip voor je bevestigt.",
+  "Use the private link and the same phone or email you gave the salon.": "Gebruik de privélink en hetzelfde telefoonnummer of e-mailadres dat je aan de salon gaf.",
+  "This time is free. Use the regular booking process.": "Dit tijdstip is vrij. Gebruik de gewone boeking.",
+  "Confirm that the requested time is unavailable.": "Bevestig dat het gevraagde tijdstip niet beschikbaar is.",
+  "An invitation is active, recently used, or already issued for this enquiry.": "Er is een actieve, onlangs gebruikte of al voor deze aanvraag gemaakte uitnodiging.",
+  "Resolve open visits and referral fees before deleting this account.": "Handel openstaande afspraken en vergoedingen af voordat je dit account verwijdert.",
+  "Referral fees": "Verwijzingsvergoedingen",
+  "Only completed Nexus visits earn a fee. Pay the other salon directly. Only the referring owner can acknowledge receipt.": "Alleen voltooide Nexus-afspraken leveren een vergoeding op. Betaal de andere salon rechtstreeks. Alleen de verwijzende eigenaar kan de ontvangst bevestigen.",
+  "Relay matches price and duration. Nexus can offer a longer service or a lower listed price. Verify the work, currency and time zone.": "Relay gebruikt dezelfde prijs en duur. Nexus kan een langere behandeling of lagere prijs bieden. Controleer dienst, valuta en tijdzone.",
+  "Due to you": "Te ontvangen",
+  "You owe": "Te betalen",
+  "I received this payment.": "Ik heb deze betaling ontvangen.",
+  "Invite a new location": "Nieuwe vestiging uitnodigen",
+  "Share a private introduction with one owner. Both owners must still approve each service.": "Deel de privélink met één eigenaar. Beide eigenaren moeten elke dienst nog goedkeuren.",
+  "Create private link": "Privélink maken",
+  "Introduce your salon to this owner. No services or client details are shared automatically.": "Stel je salon voor aan deze eigenaar. Diensten en klantgegevens worden niet automatisch gedeeld.",
+  "Introduce my salon": "Mijn salon voorstellen",
+  "This public page is for the waitlist. Extra care requires a private invitation.": "Deze openbare pagina is voor de wachtlijst. Extra verzorging vereist een privéuitnodiging.",
+  "Missed booking": "Gewenste tijd bezet",
+  "Private invitation": "Privéuitnodiging",
+  "Send only to this client. One request within 24 hours. Use the same phone or email.": "Stuur alleen naar deze klant. Eén aanvraag binnen 24 uur met hetzelfde telefoonnummer of e-mailadres.",
+  "Your requested time was taken. See other times with extra care at the listed price. {url}": "Het gewenste tijdstip was bezet. Bekijk andere tijden met extra verzorging tegen de vermelde prijs. {url}",
+  "Requested time": "Gevraagd tijdstip",
+  "Offer extra care only after a missed booking. The same contact can use one invitation per salon in 30 days.": "Bied extra verzorging alleen aan als de gewenste tijd bezet is. Eén uitnodiging per contact per salon per 30 dagen.",
+  "Google Calendar checks this time and records confirmed visits.": "Google Calendar controleert de tijd en registreert bevestigde afspraken.",
+  "Check your main calendar first.": "Controleer eerst je hoofdagenda.",
+  "One connected calendar reserves one resource. Confirm in RRN. Check external changes here.": "Een gekoppelde agenda reserveert één plek. Bevestig in RRN. Controleer externe wijzigingen hier.",
+  "Check calendar": "Agenda controleren",
+  "Connection ID": "Verbindings-ID",
+  "Check staff and equipment. A connected calendar is updated on confirmation.": "Controleer personeel en apparatuur. De gekoppelde agenda wordt bij bevestiging bijgewerkt.",
+  "Create a private invitation for the missed time. Public links only open the waitlist.": "Maak een privéuitnodiging voor het bezette tijdstip. Openbare links tonen alleen de wachtlijst.",
+  "Private offers use a coded contact match for 30 days. Connected calendars receive the visit reference and times only.": "Privéaanbiedingen gebruiken 30 dagen een contactcode. Gekoppelde agenda’s ontvangen alleen de referentie en tijden.",
+  "The partner pays a referral fee after your visit. Your price includes no surcharge.": "De partner betaalt na je bezoek een vergoeding. Je betaalt niets extra.",
+  "Other locations at this price or less": "Andere vestigingen voor deze prijs of minder",
+  "Check our services or join the waitlist. {url}": "Bekijk onze diensten of meld je aan voor de wachtlijst. {url}",
+  "Join the waitlist at {salon}. {url}": "Meld je aan voor de wachtlijst van {salon}. {url}",
+  "Public waitlist · {language}": "Openbare wachtlijst · {language}",
+  "Join the waitlist for {service} at {salon} · {price}. {url}": "Wachtlijst voor {service} bij {salon} · {price}. {url}",
 };
 return { default: __default };
 })();
@@ -5968,10 +6547,12 @@ ${footer(c, { switchPath, extra: html`<span>${c.t('Requests by {product}', { pro
 const APP_NAV = [
   ['/app', tk('Requests')],
   ['/app/appointments', tk('Appointments')],
+  ['/app/network', tk('Connections')],
   ['/app/availability', tk('Availability')],
   ['/app/services', tk('Services')],
   ['/app/upgrades', tk('Upgrades')],
   ['/app/hours', tk('Quiet hours')],
+  ['/app/recovery', tk('Missed booking')],
   ['/app/share', tk('Share')],
   ['/app/plan', tk('Plan')],
   ['/app/settings', tk('Settings')],
@@ -5992,7 +6573,7 @@ function appPage(c, { title, body, current = '/app', banners = [] }) {
     <form class="inline" method="post" action="/logout"><button class="btn btn-link btn-small" type="submit">${t('Log out')}</button></form>
   </div>
   <nav class="nav" aria-label="${t('Dashboard')}">
-    <ul>${APP_NAV.filter(([path]) => c.user.role !== 'staff' || ['/app', '/app/appointments', '/app/availability', '/app/account'].includes(path)).map(
+    <ul>${APP_NAV.filter(([path]) => c.user.role !== 'staff' || ['/app', '/app/appointments', '/app/availability', '/app/recovery', '/app/account'].includes(path)).map(
       ([href, label]) => html`<li><a href="${href}"${href === current ? raw(' aria-current="page"') : ''}>${t(label)}</a></li>`,
     )}</ul>
   </nav>
@@ -6058,8 +6639,339 @@ function rich(t, key, parts) {
 return { withLang, document, sitePage, publicPage, appPage, errorFor, invalid, formErrors, notice, selected, checked, langField, rich };
 })();
 
-// src/validate.js
+// src/routes/util.js
 const __m21 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { HttpError, htmlResponse, redirect } = __m6;
+const { epochSeconds } = __m9;
+const { ensureBillingTrial } = __m2;
+
+function page(view, status = 200, headers = {}) {
+  return htmlResponse(view, { status, headers });
+}
+
+/** Positive integer id from a route parameter or form field, else 404. */
+function toId(value) {
+  const s = String(value ?? '');
+  if (!/^[1-9]\d{0,15}$/.test(s)) throw new HttpError(404, 'That item does not exist.');
+  const n = Number(s);
+  if (!Number.isSafeInteger(n)) throw new HttpError(404, 'That item does not exist.');
+  return n;
+}
+
+/** The logged-in salon owner, or a redirect to the login page. */
+async function requireUser(c) {
+  const user = await c.getUser();
+  if (user && c.config.requireEmailVerification && !user.email_verified_at && !user.salon.is_demo) return { response: redirect('/verify') };
+  if (user) return { user };
+  const next = c.request.method === 'GET' ? `${c.url.pathname}${c.url.search}` : '/app';
+  return { response: redirect(`/login?next=${encodeURIComponent(next)}`) };
+}
+
+/**
+ * Every dashboard route goes through here: a logged-in member of the salon, in
+ * that member's language. A route belongs to the owner unless it is opened to
+ * staff with { staff: true }. A former beta salon's trial starts on this visit.
+ */
+function protectedRoute(handler, { staff = false } = {}) {
+  return async (c) => {
+    const { user, response } = await requireUser(c);
+    if (response) return response;
+    c.user = user;
+    c.useLocale(user.locale);
+    if (!staff && user.role !== 'owner') throw new HttpError(403, 'Only the owner can change these settings.');
+    await ensureBillingTrial(c.db, user.salon, c.billing, c.now);
+    return handler(c, user.salon);
+  };
+}
+
+function nowSec(c) {
+  return epochSeconds(c.now);
+}
+
+function flashCode(c) {
+  const v = c.url.searchParams.get('ok') || '';
+  return /^[a-z_]{1,32}$/.test(v) ? v : '';
+}
+return { page, toId, requireUser, protectedRoute, nowSec, flashCode };
+})();
+
+// src/ratelimit.js
+const __m22 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+// Fixed-window rate limits kept in the database (no extra Cloudflare product
+// needed). Keys hold a hash of the IP address, never the address itself.
+
+const { sha256Hex } = __m1;
+
+async function limiterKey(scope, value) {
+  return `${scope}:${(await sha256Hex(`rrn-rl|${String(value || 'unknown').toLowerCase()}`)).slice(0, 32)}`;
+}
+
+/** Count one hit; returns true while the key is within its limit. */
+async function hit(db, key, limit, windowSec, nowSec) {
+  const row = await db
+    .prepare(
+      `INSERT INTO rate_limits (key, count, window_start) VALUES (?, 1, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN rate_limits.window_start <= ? THEN 1 ELSE rate_limits.count + 1 END,
+         window_start = CASE WHEN rate_limits.window_start <= ? THEN excluded.window_start ELSE rate_limits.window_start END
+       RETURNING count`,
+    )
+    .bind(key, nowSec, nowSec - windowSec, nowSec - windowSec)
+    .first();
+  return Number(row.count) <= limit;
+}
+
+/** Read without counting; returns true while the key is within its limit. */
+async function check(db, key, limit, windowSec, nowSec) {
+  const row = await db.prepare('SELECT count, window_start FROM rate_limits WHERE key = ?').bind(key).first();
+  if (!row || row.window_start <= nowSec - windowSec) return true;
+  return Number(row.count) < limit;
+}
+
+async function clear(db, key) {
+  await db.prepare('DELETE FROM rate_limits WHERE key = ?').bind(key).run();
+}
+return { limiterKey, hit, check, clear };
+})();
+
+// src/calendar.js
+const __m23 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+// One shared resource calendar per connected location. External busy periods
+// block this resource in full. Never take a calendar id or URL from a form.
+const { sha256Hex, bytesToB64url, b64urlToBytes } = __m1;
+const { HttpError } = __m6;
+const { localToUtc, localNow, addDays } = __m9;
+const { salonById } = __m10;
+
+const auth = 'https://oauth2.googleapis.com/token';
+const api = 'https://www.googleapis.com/calendar/v3/calendars/';
+const bytes = s => new TextEncoder().encode(s);
+const encode = obj => bytesToB64url(bytes(JSON.stringify(obj)));
+
+function offline() {
+  return new HttpError(503, 'Calendar unavailable. No time was confirmed. Please try again.');
+}
+
+function conflict() {
+  return new HttpError(409, 'The calendar has changed. Check this time before confirming.');
+}
+
+function mapping(env, salon) {
+  if (salon.is_demo) return {};
+  try {
+    const all = JSON.parse(env.RRN_CONNECTORS || '{}');
+    const cfg = salon.connector_id && all[salon.connector_id] || {};
+    if (salon.calendar_bound && !cfg.calendar) throw offline();
+    if (cfg.calendar && Object.values(all).filter(v => v.calendar === cfg.calendar).length !== 1) throw offline();
+    if (cfg.secret && Object.values(all).filter(v => v.secret === cfg.secret).length !== 1) throw offline();
+    return cfg;
+  } catch {
+    throw offline();
+  }
+}
+
+async function access(c) {
+  // Cache only in this invocation, never across operators or deployments.
+  if (c.calendarAccess) return c.calendarAccess;
+  c.calendarAccess = (async () => {
+    try {
+      const account = JSON.parse(c.env.GOOGLE_SERVICE_ACCOUNT_JSON);
+      const now = Math.floor(+c.now / 1000);
+      const head = encode({ alg: 'RS256', typ: 'JWT' });
+      const claim = encode({ iss: account.client_email, scope: 'https://www.googleapis.com/auth/calendar.events',
+        aud: auth, iat: now, exp: now + 1800 });
+      const message = head + '.' + claim;
+      const raw = account.private_key.replace(/-----[^-]+-----|\s/g, '');
+      const key = await crypto.subtle.importKey('pkcs8', b64urlToBytes(raw.replace(/=+$/, '')),
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+      const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, bytes(message));
+      const assertion = message + '.' + bytesToB64url(new Uint8Array(signature));
+      const res = await c.fetch(auth, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(7000),
+        body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }) });
+      if (!res.ok) throw offline();
+      const data = await res.json();
+      if (!data.access_token) throw offline();
+      return data.access_token;
+    } catch {
+      throw offline();
+    }
+  })();
+  return c.calendarAccess;
+}
+
+async function call(c, calendar, path, method = 'GET', body, etag) {
+  try {
+    const headers = { authorization: 'Bearer ' + await access(c), 'content-type': 'application/json' };
+    if (etag) headers['if-match'] = etag;
+    const reply = await c.fetch(api + encodeURIComponent(calendar) + '/events' + path, {
+      method, headers, body: body ? JSON.stringify(body) : undefined, redirect: 'error', signal: AbortSignal.timeout(7000),
+    });
+    if (method === 'POST' && reply.status === 409) return null;
+    if (path.startsWith('/') && [404, 410].includes(reply.status)) return null;
+    if (!reply.ok) throw offline();
+    return reply.status === 204 ? {} : await reply.json();
+  } catch {
+    throw offline();
+  }
+}
+
+async function calendarFor(c, salon) {
+  const { calendar } = mapping(c.env, salon);
+  if (!calendar) return null;
+  const hash = await sha256Hex(calendar);
+  if (salon.calendar_bound !== hash) {
+    if (salon.calendar_bound) throw offline();
+    const saved = await c.db.prepare('UPDATE salons SET calendar_bound = ? WHERE id = ? AND (calendar_bound IS NULL OR calendar_bound = ?)')
+      .bind(hash, salon.id, hash).run();
+    if (!saved.meta.changes) throw offline();
+    salon.calendar_bound = hash;
+  }
+  return calendar;
+}
+
+function instant(value, zone) {
+  if (value?.date) return +localToUtc(value.date, 0, zone);
+  if (value?.dateTime && /(?:Z|[+-]\d\d:\d\d)$/i.test(value.dateTime)) return Date.parse(value.dateTime);
+  return NaN;
+}
+
+function range(salon, slot) {
+  return [+localToUtc(slot.slot_date, slot.start_min, salon.timezone), +localToUtc(slot.slot_date, slot.end_min, salon.timezone)];
+}
+
+async function list(c, salon, calendar, from, until) {
+  const query = new URLSearchParams({
+    singleEvents: 'true', showDeleted: 'false', maxResults: '500', timeZone: salon.timezone,
+    timeMin: new Date(from).toISOString(), timeMax: new Date(until).toISOString(),
+    fields: 'nextPageToken,items(id,status,start,end,transparency,extendedProperties/private)',
+  });
+  const periods = [];
+  for (let i = 0; i < 6; i++) {
+    const page = await call(c, calendar, '?' + query);
+    if (!Array.isArray(page?.items)) throw offline();
+    for (const event of page.items) {
+      if (event.status === 'cancelled' || event.transparency === 'transparent') continue;
+      const start = instant(event.start, salon.timezone), end = instant(event.end, salon.timezone);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) throw offline();
+      if (start < until && end > from) periods.push({ start, end, id: event.id, marker: event.extendedProperties?.private?.rrn });
+    }
+    if (!page.nextPageToken) return periods;
+    query.set('pageToken', page.nextPageToken);
+  }
+  throw offline();
+}
+
+async function missedSlot(c, salon, slot) {
+  const calendar = await calendarFor(c, salon);
+  if (!calendar) return null;
+  const [start, end] = range(salon, slot);
+  return (await list(c, salon, calendar, start, end)).length > 0;
+}
+
+async function calendarWindows(c, salon, windows, busy, date, days, exclude = null) {
+  const calendar = await calendarFor(c, salon);
+  if (!calendar) return windows;
+  const start = +localToUtc(date, 0, salon.timezone);
+  const finish = +localToUtc(addDays(date, days), 0, salon.timezone);
+  const own = exclude && await c.db.prepare("SELECT event_id FROM calendar_entries WHERE request_id = ? AND revision = ? AND state = 'active'")
+    .bind(exclude.id, exclude.revision).first('event_id');
+  for (const period of await list(c, salon, calendar, start, finish)) {
+    if (own && period.id === own && period.marker === own) continue;
+    const first = localNow(salon.timezone, new Date(Math.max(start, period.start)));
+    const last = localNow(salon.timezone, new Date(Math.min(finish, period.end) - 1));
+    for (let day = first.date; day <= last.date; day = addDays(day, 1)) {
+      const lo = day === first.date ? first.min : 0, hi = day === last.date ? last.min + 1 : 1440;
+      busy.push({ slot_date: day, start_min: hi > lo ? lo : 0, end_min: hi > lo ? hi : 1440, units: 50 });
+    }
+  }
+  return windows.map(row => ({ ...row, capacity: 1 }));
+}
+
+function matches(event, row) {
+  return event?.id === row.event_id && event.extendedProperties?.private?.rrn === row.event_id &&
+    event.status !== 'cancelled' && event.transparency !== 'transparent' &&
+    Date.parse(event.start?.dateTime) === Date.parse(row.start_at) && Date.parse(event.end?.dateTime) === Date.parse(row.end_at);
+}
+
+// Reserve remotely before confirming locally. The durable intent also covers
+// an accepted remote write followed by a lost response or a worker crash.
+async function reserveCalendar(c, salon, r) {
+  const calendar = await calendarFor(c, salon);
+  if (!calendar) return null;
+  const [start, end] = range(salon, r);
+  const id = await sha256Hex('rrn-event-' + r.token + '-' + (r.revision + 1));
+  const row = { event_id: id, start_at: new Date(start).toISOString(), end_at: new Date(end).toISOString() };
+  const periods = await list(c, salon, calendar, start, end);
+  if (periods.some(x => x.id !== id || x.marker !== id)) throw conflict();
+  const stamp = c.now.toISOString();
+  const inserted = await c.db.prepare(`INSERT INTO calendar_entries(event_id,salon_id,request_id,revision,calendar_hash,start_at,end_at,state,touched)
+    SELECT ?,?,?,?,?,?,?,'writing',? WHERE EXISTS(SELECT 1 FROM requests WHERE id = ? AND revision = ? AND status = 'pending')
+    ON CONFLICT(event_id) DO UPDATE SET state = 'writing', touched = excluded.touched
+      WHERE calendar_entries.state IN ('retry','writing') AND (calendar_entries.state = 'retry' OR calendar_entries.touched < ?)`)
+    .bind(id, salon.id, r.id, r.revision + 1, salon.calendar_bound, row.start_at, row.end_at, stamp, r.id, r.revision,
+      new Date(+c.now - 120000).toISOString()).run();
+  if (!inserted.meta.changes) throw conflict();
+  try {
+    const resource = { id, summary: 'RRN ' + r.ref, visibility: 'private', transparency: 'opaque',
+      start: { dateTime: row.start_at }, end: { dateTime: row.end_at }, extendedProperties: { private: { rrn: id } },
+      reminders: { useDefault: false } };
+    const event = await call(c, calendar, '?sendUpdates=none', 'POST', resource) || await call(c, calendar, '/' + id);
+    if (!matches(event, row)) throw conflict();
+    const verify = await list(c, salon, calendar, start, end);
+    if (verify.some(p => p.id !== id || p.marker !== id)) throw conflict();
+    return id;
+  } catch (err) {
+    await c.db.prepare("UPDATE calendar_entries SET state = 'retry' WHERE event_id = ? AND state = 'writing'").bind(id).run();
+    throw err;
+  }
+}
+
+// Resolve abandoned writes and release canceled or moved appointments.
+// Confirmed appointments are never silently changed by a third-party edit.
+async function reconcileCalendar(c, salonId = null, inspect = false) {
+  const stamp = c.now.toISOString();
+  const rows = await c.db.prepare(`SELECT j.*,r.status,r.revision AS current_revision,r.outcome FROM calendar_entries j
+    JOIN requests r ON r.id = j.request_id
+    WHERE (? IS NULL OR j.salon_id = ?) AND j.end_at > ? AND
+      (j.state <> 'writing' OR j.touched < ?) AND
+      (j.state <> 'active' OR r.status <> 'confirmed' OR r.revision <> j.revision OR ? = 1)
+    ORDER BY j.touched LIMIT 12`).bind(salonId, salonId, stamp, new Date(+c.now - 120000).toISOString(), inspect ? 1 : 0).all();
+  for (const row of rows.results) {
+    const live = row.status === 'confirmed' && row.current_revision === row.revision;
+    try {
+      const salon = await salonById(c.db, row.salon_id);
+      const calendar = await calendarFor(c, salon);
+      if (!calendar || salon.calendar_bound !== row.calendar_hash) throw offline();
+      const event = await call(c, calendar, '/' + row.event_id);
+      if (live) {
+        if (!matches(event, row)) throw conflict();
+        await c.db.prepare("UPDATE calendar_entries SET state = 'active', touched = ? WHERE event_id = ?").bind(stamp, row.event_id).run();
+        continue;
+      }
+      if (row.status === 'pending' && row.current_revision + 1 === row.revision) {
+        // A retry uses the same id. Keep its intent until decline or hold expiry.
+        await c.db.prepare("UPDATE calendar_entries SET state = 'retry', touched = ? WHERE event_id = ? AND touched = ?")
+          .bind(stamp, row.event_id, row.touched).run();
+        continue;
+      }
+      if (event && event.status !== 'cancelled') {
+        if (!matches(event, row) || !event.etag) throw conflict();
+        await call(c, calendar, '/' + row.event_id + '?sendUpdates=none', 'DELETE', undefined, event.etag);
+      }
+      await c.db.prepare('DELETE FROM calendar_entries WHERE event_id = ?').bind(row.event_id).run();
+    } catch {
+      await c.db.prepare("UPDATE calendar_entries SET state = 'review', touched = ? WHERE event_id = ?").bind(stamp, row.event_id).run();
+    }
+  }
+}
+return { mapping, missedSlot, calendarWindows, reserveCalendar, reconcileCalendar };
+})();
+
+// src/validate.js
+const __m24 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Form input validation. Each reader returns the clean value or records a
 // human-readable error against the field name.
@@ -6172,13 +7084,90 @@ function isValidSlug(slug) {
 return { FormReader, contactKind, slugify, isValidSlug };
 })();
 
-// src/events.js
-const __m22 = (() => {
+// src/availability.js
+const __m25 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-// Tamper-evident audit log. Every event carries the hash of the one before it
-// (per salon), so editing or deleting any past event breaks the chain at that
-// point. UNIQUE(salon_id, prev_hash) makes a fork impossible: two writers that
-// raced on the same parent cannot both commit, and the loser retries.
+const { addDays, isoWeekday, localToUtc, localNow } = __m9;
+
+/** One SQL predicate used by creation, confirmation and rescheduling. No read/write race. */
+function availabilityGuard(salonId, slot, now, excludeId = 0, confirmedOnly = false) {
+  return {
+    sql: `COALESCE((SELECT MIN(MAX(capacity), CASE WHEN (SELECT calendar_bound FROM salons WHERE id = windows.salon_id) IS NULL THEN 50 ELSE 1 END) FROM windows WHERE salon_id = ? AND weekday = ? AND (service_id IS NULL OR service_id = ?) AND start_min <= ? AND end_min >= ?), 0)
+      > (WITH occupied AS (
+        SELECT start_min AS lo, end_min AS hi, 1 AS units FROM requests
+        WHERE salon_id = ? AND kind = 'offer' AND ${confirmedOnly ? "status = 'confirmed'" : "status IN ('pending', 'confirmed')"}
+          AND id <> ? AND slot_date = ? AND start_min < ? AND end_min > ?
+          AND (status = 'confirmed' OR hold_expires_at IS NULL OR hold_expires_at > ?)
+        UNION ALL SELECT start_min, end_min, capacity FROM time_blocks
+          WHERE salon_id = ? AND slot_date = ? AND start_min < ? AND end_min > ?
+      ), endpoints AS (
+        SELECT lo AS m, units AS delta FROM occupied
+        UNION ALL SELECT hi, -units FROM occupied
+      ), load AS (
+        SELECT SUM(delta) OVER (ORDER BY m RANGE UNBOUNDED PRECEDING) AS n FROM endpoints
+      ) SELECT COALESCE(MAX(n), 0) FROM load)`,
+    params: [salonId, isoWeekday(slot.slot_date), slot.service_id ?? null, slot.start_min, slot.end_min, salonId, excludeId, slot.slot_date, slot.end_min, slot.start_min,
+      now.toISOString(), salonId, slot.slot_date, slot.end_min, slot.start_min],
+  };
+}
+
+function holdDeadline(salon, slot, now) {
+  const start = localToUtc(slot.slot_date, slot.start_min, salon.timezone);
+  return new Date(Math.min(+start, +now + salon.hold_hours * 3600000)).toISOString();
+}
+
+/** Reject missing and repeated wall times, including 30-minute clock changes. */
+function uniqueInstant(date, min, zone, instant) {
+  if (min === 1440) {
+    date = addDays(date, 1);
+    min = 0;
+  }
+  const same = (at) => {
+    const wall = localNow(zone, at);
+    return wall.date === date && wall.min === min;
+  };
+  if (!same(instant)) return false;
+  for (const delta of [-1, 1]) {
+    const adjacent = localToUtc(addDays(date, delta), min, zone);
+    const alternate = adjacent.getTime() - delta * 86400000;
+    if (alternate !== instant.getTime() && same(new Date(alternate))) return false;
+  }
+  return true;
+}
+
+function validSlotInstant(slot, timezone, earliestMs = -Infinity) {
+  const start = localToUtc(slot.slot_date, slot.start_min, timezone);
+  if (start.getTime() < earliestMs) return false;
+  const end = localToUtc(slot.slot_date, slot.end_min, timezone);
+  return end.getTime() - start.getTime() === (slot.end_min - slot.start_min) * 60000 &&
+    uniqueInstant(slot.slot_date, slot.start_min, timezone, start) &&
+    uniqueInstant(slot.slot_date, slot.end_min, timezone, end);
+}
+
+function canClientCancel(request, salon, now) {
+  if (request.outcome || !['pending', 'confirmed'].includes(request.status)) return false;
+  if (request.status === 'pending') return true;
+  const remaining = localToUtc(request.slot_date, request.start_min, salon.timezone).getTime() - now.getTime();
+  return remaining > 0 && remaining >= (request.notice_min ?? salon.cancel_notice_min) * 60000;
+}
+return { availabilityGuard, holdDeadline, validSlotInstant, canClientCancel };
+})();
+
+// src/events.js
+const __m26 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+// Tamper-evident audit log. Every event carries a fingerprint of itself and of
+// the one before it (per salon), so changing or removing an earlier event breaks
+// the chain at that point. UNIQUE(salon_id, prev_hash) makes a fork impossible:
+// two writers that raced on the same parent cannot both commit, and the loser retries.
+//
+// Fingerprints are HMAC-SHA256 with a key derived from the server's secret
+// (AUTH_PEPPER), which the database never holds: someone who can write to the
+// database cannot rewrite history and recompute the chain. Events written before
+// keyed fingerprints existed (alg 1, plain SHA-256) stay valid as the start of a
+// chain; the first keyed event seals them, and no plain event may follow it.
+// Removing the newest events cannot be detected from the database alone: compare
+// the latest fingerprint with a copy kept elsewhere.
 //
 // Payloads never hold personal data, so erasing a client's details after the
 // retention period never touches the chain.
@@ -6186,9 +7175,39 @@ const __m22 = (() => {
 const { sha256Hex } = __m1;
 
 const GENESIS = '0'.repeat(64);
+const ALG = Object.freeze({ PLAIN: 1, KEYED: 2 });
 
-async function chainHash(prev, salonId, type, payload, createdAt) {
-  return sha256Hex(`${prev}\n${salonId}\n${type}\n${payload}\n${createdAt}`);
+const enc = new TextEncoder();
+const keys = new WeakMap(); // database binding → { secret, key: Promise<CryptoKey|null> }
+
+async function deriveKey(secret) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(secret), 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('rrn-audit'), info: enc.encode('rrn-audit-chain-v1') },
+    base,
+    { name: 'HMAC', hash: 'SHA-256', length: 256 },
+    false,
+    ['sign'],
+  );
+}
+
+/** Key this database's audit chains with the server secret; an empty secret leaves them plain. */
+function useAuditSecret(db, secret) {
+  const known = keys.get(db);
+  if (known && known.secret === secret) return;
+  keys.set(db, { secret, key: secret ? deriveKey(secret) : Promise.resolve(null) });
+}
+
+async function auditKey(db) {
+  const known = keys.get(db);
+  return known ? known.key : null;
+}
+
+async function chainHash(key, prev, salonId, type, payload, createdAt) {
+  const text = `${prev}\n${salonId}\n${type}\n${payload}\n${createdAt}`;
+  if (!key) return sha256Hex(text);
+  const mac = await crypto.subtle.sign('HMAC', key, enc.encode(text));
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 function isRetryable(err) {
@@ -6206,20 +7225,22 @@ function isRetryable(err) {
  * capacity-checked confirmation), so a no-op never leaves an event behind.
  */
 async function writeWithEvent(db, salonId, type, payload, statements = () => [], { condition = null, conditionParams = [], at = () => new Date() } = {}) {
+  const key = await auditKey(db);
+  const alg = key ? ALG.KEYED : ALG.PLAIN;
   for (let attempt = 0; attempt < 6; attempt++) {
     const stmts = statements(attempt);
     const body = JSON.stringify(typeof payload === 'function' ? payload(attempt) : payload);
     const last = await db.prepare('SELECT hash FROM events WHERE salon_id = ? ORDER BY id DESC LIMIT 1').bind(salonId).first();
     const prev = last ? last.hash : GENESIS;
     const createdAt = at().toISOString();
-    const hash = await chainHash(prev, salonId, type, body, createdAt);
+    const hash = await chainHash(key, prev, salonId, type, body, createdAt);
     const insert = condition
       ? db
-          .prepare(`INSERT INTO events (salon_id, type, payload, created_at, prev_hash, hash) SELECT ?, ?, ?, ?, ?, ? WHERE ${condition}`)
-          .bind(salonId, type, body, createdAt, prev, hash, ...conditionParams)
+          .prepare(`INSERT INTO events (salon_id, type, payload, created_at, prev_hash, hash, alg) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${condition}`)
+          .bind(salonId, type, body, createdAt, prev, hash, alg, ...conditionParams)
       : db
-          .prepare('INSERT INTO events (salon_id, type, payload, created_at, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)')
-          .bind(salonId, type, body, createdAt, prev, hash);
+          .prepare('INSERT INTO events (salon_id, type, payload, created_at, prev_hash, hash, alg) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .bind(salonId, type, body, createdAt, prev, hash, alg);
     try {
       const results = await db.batch([...stmts, insert]);
       return results;
@@ -6235,66 +7256,362 @@ async function appendEvent(db, salonId, type, payload, opts) {
   return writeWithEvent(db, salonId, type, payload, () => [], opts);
 }
 
-/** Walk a salon's chain from the start and recompute every hash. */
+/**
+ * Walk a salon's chain from the start and recompute every fingerprint.
+ * → { ok, count, brokenAt, problem: 'link'|'hash'|'downgrade'|'key'|null, head, signed, keyed }
+ *   signed: the newest event carries a keyed fingerprint · keyed: this server holds the key
+ */
 async function verifyChain(db, salonId) {
+  const key = await auditKey(db);
   const { results } = await db
-    .prepare('SELECT id, type, payload, created_at, prev_hash, hash FROM events WHERE salon_id = ? ORDER BY id ASC')
+    .prepare('SELECT id, type, payload, created_at, prev_hash, hash, alg FROM events WHERE salon_id = ? ORDER BY id ASC')
     .bind(salonId)
     .all();
+  const broken = (e, problem) => ({ ok: false, count: results.length, brokenAt: e.id, problem, head: null, signed: false, keyed: Boolean(key) });
   let prev = GENESIS;
+  let signed = false;
   for (const e of results) {
-    if (e.prev_hash !== prev) return { ok: false, count: results.length, brokenAt: e.id, problem: 'link' };
-    const expect = await chainHash(prev, salonId, e.type, e.payload, e.created_at);
-    if (expect !== e.hash) return { ok: false, count: results.length, brokenAt: e.id, problem: 'hash' };
+    if (e.prev_hash !== prev) return broken(e, 'link');
+    if (e.alg === ALG.KEYED) {
+      if (!key) return broken(e, 'key');
+      signed = true;
+    } else if (signed || e.alg !== ALG.PLAIN) {
+      return broken(e, 'downgrade');
+    }
+    const expect = await chainHash(e.alg === ALG.KEYED ? key : null, prev, salonId, e.type, e.payload, e.created_at);
+    if (expect !== e.hash) return broken(e, 'hash');
     prev = e.hash;
   }
-  return { ok: true, count: results.length, brokenAt: null, head: prev };
+  return { ok: true, count: results.length, brokenAt: null, problem: null, head: prev, signed, keyed: Boolean(key) };
 }
-return { GENESIS, writeWithEvent, appendEvent, verifyChain };
+return { GENESIS, ALG, useAuditSecret, writeWithEvent, appendEvent, verifyChain };
 })();
 
-// src/ratelimit.js
-const __m23 = (() => {
+// src/recovery.js
+const __m27 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-// Fixed-window rate limits kept in the database (no extra Cloudflare product
-// needed). Keys hold a hash of the IP address, never the address itself.
+// A public service URL is never proof that the requested time was unavailable.
+const { sha256Hex, randomToken, bytesToB64url } = __m1;
+const { cookieName } = __m11;
+const { HttpError, parseCookies } = __m6;
+const { contactKind } = __m24;
+const { validSlotInstant } = __m25;
+const { addDays, localNow, parseTime } = __m9;
+const { getService } = __m10;
+const { missedSlot } = __m23;
+const { writeWithEvent } = __m26;
 
-const { sha256Hex } = __m1;
+const DAY = 86400000;
+const enc = new TextEncoder();
 
-async function limiterKey(scope, value) {
-  return `${scope}:${(await sha256Hex(`rrn-rl|${String(value || 'unknown').toLowerCase()}`)).slice(0, 32)}`;
+function denied() {
+  return new HttpError(403, 'Use the private link and the same phone or email you gave the salon.');
 }
 
-/** Count one hit; returns true while the key is within its limit. */
-async function hit(db, key, limit, windowSec, nowSec) {
-  const row = await db
-    .prepare(
-      `INSERT INTO rate_limits (key, count, window_start) VALUES (?, 1, ?)
-       ON CONFLICT(key) DO UPDATE SET
-         count = CASE WHEN rate_limits.window_start <= ? THEN 1 ELSE rate_limits.count + 1 END,
-         window_start = CASE WHEN rate_limits.window_start <= ? THEN excluded.window_start ELSE rate_limits.window_start END
-       RETURNING count`,
-    )
-    .bind(key, nowSec, nowSec - windowSec, nowSec - windowSec)
-    .first();
-  return Number(row.count) <= limit;
+async function contactKey(c, value) {
+  const text = String(value || '').trim().normalize('NFKC').toLowerCase();
+  if (!contactKind(text) || text.length > 120) throw denied();
+  const normal = text.includes('@') ? text : text.replace(/\D/g, '').replace(/^00/, '');
+  let pepper = c.config.authPepper;
+  if (!pepper) {
+    await c.db.prepare("INSERT OR IGNORE INTO meta(key,value) VALUES ('local_recovery_key',?)").bind(randomToken(32)).run();
+    pepper = await c.db.prepare("SELECT value FROM meta WHERE key = 'local_recovery_key'").first('value');
+  }
+  const key = await crypto.subtle.importKey('raw', enc.encode(pepper), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signed = await crypto.subtle.sign('HMAC', key, enc.encode('rrn-contact-v1:' + normal));
+  return bytesToB64url(new Uint8Array(signed));
 }
 
-/** Read without counting; returns true while the key is within its limit. */
-async function check(db, key, limit, windowSec, nowSec) {
-  const row = await db.prepare('SELECT count, window_start FROM rate_limits WHERE key = ?').bind(key).first();
-  if (!row || row.window_start <= nowSec - windowSec) return true;
-  return Number(row.count) < limit;
+function serviceTerms(salon, item) {
+  return JSON.stringify([item.name, item.price_cents, item.duration_min, salon.currency, salon.timezone]);
 }
 
-async function clear(db, key) {
-  await db.prepare('DELETE FROM rate_limits WHERE key = ?').bind(key).run();
+async function issue(c, salon, input, event = null) {
+  if (!/^[1-9]\d{0,14}$/.test(String(input.service))) throw new HttpError(400, 'Choose a valid option.');
+  const item = await getService(c.db, salon.id, Number(input.service));
+  const start = parseTime(input.start), day = String(input.date || '');
+  const today = localNow(salon.timezone, c.now).date;
+  if (!item?.active || start === null || !/^\d{4}-\d\d-\d\d$/.test(day) || day < today || day > addDays(today, 180) ||
+      !Number.isFinite(Date.parse(day)) || addDays(day, 0) !== day || start + item.duration_min > 1440) {
+    throw new HttpError(400, 'Choose a valid option.');
+  }
+  const slot = { slot_date: day, start_min: start, end_min: start + item.duration_min };
+  if (!validSlotInstant(slot, salon.timezone, +c.now + 1)) throw new HttpError(400, 'Choose a valid option.');
+  if (typeof input.contact !== 'string' || !contactKind(input.contact.trim())) throw new HttpError(400, 'Enter a phone number or an email address.');
+  const contact = await contactKey(c, input.contact);
+  const occupied = await missedSlot(c, salon, slot);
+  if (occupied === false) throw new HttpError(409, 'This time is free. Use the regular booking process.');
+  if (occupied === null && !event && input.checked !== 'on') throw new HttpError(400, 'Confirm that the requested time is unavailable.');
+  const token = randomToken(32);
+  const digest = await sha256Hex(token);
+  const proof = occupied ? 'calendar' : event ? 'booking_system' : 'front_desk';
+  const key = event && await sha256Hex(event);
+  const stamp = c.now.toISOString();
+  const expires = new Date(+c.now + DAY).toISOString();
+  const [stored] = await writeWithEvent(c.db, salon.id, 'recovery.issued', {
+    service_id: item.id, proof, by: c.user?.id || null,
+  }, () => [c.db.prepare(`INSERT INTO rescue_passes(digest,salon_id,service_id,terms,contact_key,issued_at,
+    requested_date,requested_start,proof,event_key,expires_at)
+    SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (
+      SELECT 1 FROM rescue_passes WHERE (salon_id = ? OR destination = ?) AND contact_key = ?
+        AND ((used_at IS NULL AND expires_at > ?) OR used_at > ?))
+      AND NOT EXISTS (SELECT 1 FROM rescue_passes WHERE salon_id = ? AND event_key = ?)
+      AND EXISTS (SELECT 1 FROM services WHERE id = ? AND salon_id = ? AND active = 1 AND name = ? AND price_cents = ? AND duration_min = ?)`)
+    .bind(digest, salon.id, item.id, serviceTerms(salon, item), contact, stamp, day, start, proof, key, expires,
+      salon.id, salon.id, contact, stamp, new Date(+c.now - 30 * DAY).toISOString(), salon.id, key,
+      item.id, salon.id, item.name, item.price_cents, item.duration_min)],
+  { condition: 'changes() = 1', at: () => c.now });
+  if (stored.meta.changes !== 1) throw new HttpError(409, 'An invitation is active, recently used, or already issued for this enquiry.');
+  return { url: c.url.origin + '/claim/' + token, expires, proof, service: item.name };
 }
-return { limiterKey, hit, check, clear };
+
+async function invitation(c, salon, item, route = null) {
+  if (salon.is_demo) return null;
+  const token = parseCookies(c.request.headers.get('cookie')).get(cookieName('visit', c.secure));
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  const digest = await sha256Hex(token);
+  const row = await c.db.prepare(`SELECT * FROM rescue_passes
+    WHERE digest = ? AND salon_id = ? AND service_id = ? AND used_at IS NULL AND expires_at > ?`)
+    .bind(digest, route?.source_id || salon.id, route?.source_service || item.id, c.now.toISOString()).first();
+  if (!row) return null;
+  const terms = route ? JSON.stringify([route.service_name, route.price_cents, route.base_min, route.currency, route.timezone]) : serviceTerms(salon, item);
+  return row.terms === terms ? row : null;
+}
+
+// The INSERT and pass consumption share a transaction. A failed quote or a
+// lost chair leaves the pass intact. A concurrent submission cannot win twice.
+async function passGuard(c, pass, salon, contact) {
+  if (!pass) return { digest: null, sql: '1', params: [], consume: () => [] };
+  const key = await contactKey(c, contact);
+  if (key !== pass.contact_key) throw denied();
+  const stamp = c.now.toISOString();
+  return {
+    digest: pass.digest,
+    sql: `EXISTS (SELECT 1 FROM rescue_passes p WHERE p.digest = ? AND p.contact_key = ? AND p.expires_at > ? AND p.used_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM rescue_passes old WHERE old.contact_key = p.contact_key AND old.used_at > ?
+        AND (old.salon_id IN (p.salon_id, ?) OR old.destination IN (p.salon_id, ?))))`,
+    params: [pass.digest, key, stamp, new Date(+c.now - 30 * DAY).toISOString(), salon.id, salon.id],
+    consume: token => [c.db.prepare(`UPDATE rescue_passes SET used_at = ?, destination = ?
+      WHERE digest = ? AND used_at IS NULL AND EXISTS(SELECT 1 FROM requests WHERE token = ? AND pass_digest = ?)`)
+      .bind(stamp, salon.id, pass.digest, token, pass.digest)],
+  };
+}
+return { denied, contactKey, serviceTerms, issue, invitation, passGuard };
+})();
+
+// src/routes/recovery.js
+const __m28 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { html } = __m19;
+const { appPage, notice } = __m20;
+const { HttpError, jsonResponse, readForm, readLimited, redirect, serializeCookie } = __m6;
+const { page, protectedRoute, nowSec } = __m21;
+const { randomToken, sha256Hex, timingSafeEqual } = __m1;
+const { cookieName } = __m11;
+const { listServices, salonById } = __m10;
+const { localNow, addDays, fmtTime } = __m9;
+const { hit, limiterKey } = __m22;
+const { hasAccess } = __m2;
+const { mapping, reconcileCalendar } = __m23;
+const { issue, denied } = __m27;
+
+async function desk(c, salon, issued = null, error = null) {
+  const t = c.t;
+  const title = t('Missed booking');
+  const services = await listServices(c.db, salon.id, { activeOnly: true });
+  if (!salon.connector_id) {
+    await c.db.prepare('UPDATE salons SET connector_id = ? WHERE id = ? AND connector_id IS NULL').bind(randomToken(20), salon.id).run();
+    salon = await salonById(c.db, salon.id);
+  }
+  const cfg = mapping(c.env, salon);
+  const today = localNow(salon.timezone, c.now).date;
+  const rows = await c.db.prepare(`SELECT p.digest,p.requested_date,p.requested_start,p.expires_at,s.name FROM rescue_passes p
+    JOIN services s ON s.id = p.service_id WHERE p.salon_id = ? AND p.used_at IS NULL AND p.expires_at > ?
+    ORDER BY p.issued_at DESC LIMIT 40`).bind(salon.id, c.now.toISOString()).all();
+  const issues = await c.db.prepare(`SELECT r.ref FROM calendar_entries j JOIN requests r ON r.id = j.request_id
+    WHERE j.salon_id = ? AND j.end_at > ? AND j.state IN ('review','retry') LIMIT 30`).bind(salon.id, c.now.toISOString()).all();
+  const body = html`<div class="page-head"><h1>${title}</h1></div>
+    ${error ? notice('error', t(error.message)) : ''}
+    ${issued ? html`<section class="panel share">
+      <h2>${issued.service} · ${t('Private invitation')}</h2>
+      <p>${t('Send only to this client. One request within 24 hours. Use the same phone or email.')}</p>
+      <textarea readonly rows="4" aria-label="${t('Private invitation')}" id="private-reply">${t('Your requested time was taken. See other times with extra care at the listed price. {url}', { url: issued.url })}</textarea>
+      <button type="button" class="btn btn-primary" data-copy="#private-reply">${t('Copy text')}</button>
+      <p class="small">${t.instant(issued.expires, salon.timezone)} · ${salon.timezone}</p></section>` : ''}
+    <section class="panel"><h2>${t('Requested time')}</h2>
+    <p>${t('Offer extra care only after a missed booking. The same contact can use one invitation per salon in 30 days.')}</p>
+    <p class="small muted">${salon.timezone} · ${cfg.calendar ? t('Google Calendar checks this time and records confirmed visits.') : t('Check your main calendar first.')}</p>
+    ${services.length ? html`<form method="post" action="/app/recovery">
+      <div class="row row-3"><div class="field"><label for="item">${t('Service')}</label><select name="service" id="item">
+        ${services.map(s => html`<option value="${s.id}">${s.name} · ${t.money(s.price_cents, salon.currency)}</option>`)}</select></div>
+        <div class="field"><label for="day">${t('Date')}</label><input type="date" name="date" id="day" min="${today}" max="${addDays(today, 180)}" required></div>
+        <div class="field"><label for="time">${t('From')}</label><input type="time" name="start" id="time" required></div></div>
+      <div class="field"><label for="contact">${t('Phone or email')}</label><input maxlength="120" autocomplete="off" name="contact" id="contact" required></div>
+      ${cfg.calendar ? '' : html`<label class="check"><input type="checkbox" required name="checked">${t('Confirm that the requested time is unavailable.')}</label>`}
+      <button class="btn btn-primary">${t('Create private link')}</button></form>` : html`<a href="/app/services">${t('Services')}</a>`}</section>
+    ${rows.results.length ? html`<section class="panel"><h2>${t('Private invitation')}</h2>
+      ${rows.results.map(p => html`<form class="actions" method="post" action="/app/recovery/revoke">
+        <input type="hidden" name="digest" value="${p.digest}">${p.name} · ${t.date(p.requested_date)} · ${fmtTime(p.requested_start)}
+        <button class="btn btn-link">${t('Cancel')}</button></form>`)}</section>` : ''}
+    <section class="panel"><h2>Google Calendar</h2>
+      <p>${cfg.calendar ? t('One connected calendar reserves one resource. Confirm in RRN. Check external changes here.') : t('Check your main calendar first.')}</p>
+      ${issues.results.length ? notice('error', t('The calendar has changed. Check this time before confirming.') + ' ' + issues.results.map(r => r.ref).join(', ')) : ''}
+      ${cfg.calendar ? html`<form method="post" action="/app/recovery/check"><button class="btn btn-outline">${t('Check calendar')}</button></form>` : ''}
+      ${c.user.role === 'staff' ? '' : html`<p class="small">${t('Connection ID')} · <code id="connection-id">${salon.connector_id}</code></p>
+      <p class="small muted">API · ${cfg.secret ? t('Active') : '—'} · INTEGRATION.md</p>`}
+    </section>`;
+  return page(appPage(c, { title, body, current: '/app/recovery' }), error?.status || 200);
+}
+
+async function create(c, salon) {
+  if (!hasAccess(salon, c.billing, c.now)) throw denied();
+  if (!await hit(c.db, 'miss:' + salon.id, 120, 3600, nowSec(c))) throw new HttpError(429, 'Too many attempts. Please try again in an hour.');
+  try {
+    const input = Object.fromEntries(await readForm(c.request));
+    const issued = await issue(c, salon, input);
+    return desk(c, salon, issued);
+  } catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+    return desk(c, salon, null, error);
+  }
+}
+
+async function hook(c) {
+  const fail = status => jsonResponse({ error: 'unavailable' }, { status });
+  if (!await hit(c.db, await limiterKey('recovery-api', c.ip), 240, 3600, nowSec(c))) return fail(429);
+  const id = c.request.headers.get('x-rrn-connection') || '';
+  if (!/^[A-Za-z0-9_-]{27}$/.test(id)) return fail(401);
+  const salonId = await c.db.prepare('SELECT id FROM salons WHERE connector_id = ?').bind(id).first('id');
+  if (!salonId) return fail(401);
+  const salon = await salonById(c.db, salonId);
+  const { secret } = mapping(c.env, salon);
+  if (!secret || secret.length < 32 || !timingSafeEqual(c.request.headers.get('authorization') || '', 'Bearer ' + secret)) return fail(401);
+  if (!hasAccess(salon, c.billing, c.now)) return fail(403);
+  let input;
+  try {
+    input = JSON.parse(await readLimited(c.request, 4096));
+  } catch {
+    return fail(400);
+  }
+  if (input?.type !== 'slot.unavailable' || typeof input.event_id !== 'string' || !/^[A-Za-z0-9._:-]{6,120}$/.test(input.event_id || '')) return fail(400);
+  try {
+    const pass = await issue(c, salon, input, String(input.event_id));
+    return jsonResponse(pass, { status: 201 });
+  } catch (err) {
+    if (err instanceof HttpError) return jsonResponse({ error: err.message }, { status: err.status });
+    throw err;
+  }
+}
+
+async function claim(c) {
+  const token = c.params.token;
+  if (!/^[\w-]{43}$/.test(token)) throw denied();
+  const row = await c.db.prepare(`SELECT p.service_id,s.slug FROM rescue_passes p JOIN salons s ON s.id = p.salon_id
+    WHERE p.digest = ? AND p.expires_at > ? AND p.used_at IS NULL`).bind(await sha256Hex(token), c.now.toISOString()).first();
+  if (!row) throw denied();
+  return redirect(c.link(`/s/${row.slug}/offers?service=${row.service_id}`), {
+    cookies: [serializeCookie(cookieName('visit', c.secure), token, { secure: c.secure, maxAge: 86400 })],
+  });
+}
+
+function registerRecovery(router) {
+  router.get('/claim/:token', claim);
+  router.post('/api/unavailable', hook);
+  router.get('/app/recovery', protectedRoute((c, s) => desk(c, s), { staff: true }));
+  router.post('/app/recovery', protectedRoute(create, { staff: true }));
+  router.post('/app/recovery/revoke', protectedRoute(async (c, s) => {
+    const form = await readForm(c.request);
+    await c.db.prepare('UPDATE rescue_passes SET expires_at = ? WHERE digest = ? AND salon_id = ? AND used_at IS NULL')
+      .bind(c.now.toISOString(), form.get('digest') || '', s.id).run();
+    return redirect('/app/recovery');
+  }, { staff: true }));
+  router.post('/app/recovery/check', protectedRoute(async (c, s) => {
+    await reconcileCalendar(c, s.id, true);
+    return redirect('/app/recovery');
+  }, { staff: true }));
+}
+return { registerRecovery };
+})();
+
+// engines/relay/engine.js
+const __m29 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+// One-hop, same-service routing. Approval and live inventory are checked by
+// the application. No exchange rates or approximate name matching.
+const ENGINE = Object.freeze({ name: 'relay', version: '0.3.0', status: 'pilot' });
+
+function sameTerms(a, serviceA, b, serviceB) {
+  return Boolean(a && b && a.id !== b.id && a.currency === b.currency && a.timezone === b.timezone &&
+    serviceA?.active && serviceB?.active && serviceA.price_cents === serviceB.price_cents &&
+    serviceA.duration_min === serviceB.duration_min);
+}
+
+function partnerTerms(a, x, b, y) {
+  return Boolean(a && b && a.id !== b.id && a.currency === b.currency && a.timezone === b.timezone &&
+    x?.active && y?.active && y.price_cents > 0 && y.price_cents <= x.price_cents && y.duration_min >= x.duration_min);
+}
+
+function compatible(a, serviceA, b, serviceB, pair = null) {
+  const named = pair
+    ? pair.source_id === a?.id && pair.target_id === b?.id &&
+      pair.source_service === serviceA?.id && pair.target_service === serviceB?.id &&
+      pair.service_name === serviceA?.name && (pair.target_service_name ?? pair.service_name) === serviceB?.name &&
+      pair.base_min === serviceA?.duration_min && pair.price_cents === serviceA?.price_cents &&
+      pair.currency === a?.currency && pair.timezone === a?.timezone
+    : serviceA?.name === serviceB?.name;
+  if (pair?.channel === 'nexus') {
+    return named && partnerTerms(a, serviceA, b, serviceB) && pair.target_min === serviceB.duration_min &&
+      pair.target_cents === serviceB.price_cents && Number.isInteger(pair.fee_percent) &&
+      pair.fee_percent >= 1 && pair.fee_percent <= 25;
+  }
+  return named && sameTerms(a, serviceA, b, serviceB);
+}
+
+function byTime(a, b) {
+  return a.offer.slot_date.localeCompare(b.offer.slot_date) ||
+    a.offer.start_min - b.offer.start_min || a.route.id - b.route.id;
+}
+return { ENGINE, sameTerms, partnerTerms, compatible, byTime };
+})();
+
+// engines/nexus/engine.js
+const __m30 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { byTime } = __m29;
+
+const ENGINE = Object.freeze({ name: 'nexus', version: '0.2.0', status: 'pilot' });
+
+// Symmetric prior equivalent to two completions and two failures.
+// One observation should not dominate routing. No bidding or paid override.
+function reliability(completed, missed) {
+  if (![completed, missed].every((n) => Number.isSafeInteger(n) && n >= 0)) {
+    throw new TypeError('Invalid outcome count');
+  }
+  return (completed + 2) / (completed + missed + 4);
+}
+
+function rankAlternatives(options) {
+  return options.slice().sort((a, b) => {
+    if (a.route.channel !== b.route.channel) return a.route.channel === 'relay' ? -1 : 1;
+    if (a.route.channel === 'nexus') {
+      const delta = reliability(b.completed, b.missed) - reliability(a.completed, a.missed);
+      if (delta) return delta;
+    }
+    return byTime(a, b);
+  });
+}
+
+// Agreed fee, rounded once in the currency's supported units.
+function referralFee(cents, percent, currency) {
+  const unit = ['ISK', 'JPY'].includes(currency) ? 100 : 1;
+  if (!Number.isInteger(percent) || percent < 1 || percent > 25) return 0;
+  return Math.round(cents * percent / (100 * unit)) * unit;
+}
+return { ENGINE, reliability, rankAlternatives, referralFee };
 })();
 
 // src/notify.js
-const __m24 = (() => {
+const __m31 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // What the app tells people by email, in each recipient's language: the salon
 // about new requests, the client about the answer. Everything is queued in the
@@ -6302,7 +7619,7 @@ const __m24 = (() => {
 
 const { html } = __m19;
 const { translator, htmlLang } = __m18;
-const { contactKind } = __m21;
+const { contactKind } = __m24;
 const { enqueue } = __m3;
 const { parseUpgrades } = __m10;
 const { RETENTION_DAYS, RESET_LINK_HOURS } = __m0;
@@ -6531,8 +7848,9 @@ return { notifyNewRequest, notifyDecision, notifyPasswordReset, notifyCancellati
 })();
 
 // src/maintenance.js
-const __m25 = (() => {
+const __m32 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { reconcileCalendar } = __m23;
 // Housekeeping: expire requests whose time has passed, erase client details
 // after the retention period, and drop stale sessions, links and counters.
 // Runs per salon when its pages load, and for everyone on the daily schedule.
@@ -6540,7 +7858,7 @@ const __m25 = (() => {
 const { RETENTION_DAYS } = __m0;
 const { localNow, localToUtc, addDays, epochSeconds } = __m9;
 const { pruneOutbox, deliverDue } = __m3;
-const { notifyReminder } = __m24;
+const { notifyReminder } = __m31;
 
 /** Pending offers whose start time has passed, and waitlist entries older than 30 days, expire. */
 async function expireForSalon(db, salon, now) {
@@ -6576,7 +7894,14 @@ async function erasePersonalData(db, now, salonId = null) {
     .run();
 }
 
-async function dailyMaintenance(db, now = new Date(), { env = {}, mail = null, fetchImpl = globalThis.fetch, productName = 'Reflow' } = {}) {
+async function dailyMaintenance(db, now = new Date(), { env = {}, mail = null, fetchImpl = globalThis.fetch, productName = 'RRN' } = {}) {
+  await db.batch([
+    db.prepare('DELETE FROM rescue_passes WHERE expires_at <= ? AND (used_at IS NULL OR used_at <= ?) AND issued_at <= ?')
+      .bind(now.toISOString(), new Date(+now - 30 * 86400000).toISOString(), new Date(+now - 30 * 86400000).toISOString()),
+    db.prepare('DELETE FROM partner_intros WHERE expires_at <= ?').bind(now.toISOString()),
+  ]);
+  await db.prepare('DELETE FROM calendar_entries WHERE end_at <= ?').bind(now.toISOString()).run();
+  await reconcileCalendar({ db, env, now, fetch: fetchImpl });
   const sec = epochSeconds(now);
   const iso = now.toISOString();
   const yesterday = addDays(iso.slice(0, 10), -1);
@@ -6585,6 +7910,7 @@ async function dailyMaintenance(db, now = new Date(), { env = {}, mail = null, f
     // Any pending offer dated before yesterday (UTC) is past in every time zone.
     db.prepare(`UPDATE requests SET status = 'expired', revision = revision + 1, decided_at = ? WHERE status = 'pending' AND kind = 'offer' AND (slot_date < ? OR hold_expires_at <= ?)`).bind(iso, yesterday, iso),
     db.prepare('DELETE FROM salons WHERE is_demo = 1 AND demo_expires_at < ?').bind(iso),
+    db.prepare("DELETE FROM routes WHERE approved_at IS NULL AND expires_at <= ?").bind(iso),
     db.prepare('DELETE FROM account_tokens WHERE expires_at <= ? OR used_at IS NOT NULL').bind(sec),
     db.prepare('DELETE FROM time_blocks WHERE slot_date < ?').bind(yesterday),
     db.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(sec),
@@ -6601,10 +7927,10 @@ async function dailyMaintenance(db, now = new Date(), { env = {}, mail = null, f
       WHERE r.kind = 'offer' AND r.status = 'confirmed' AND r.outcome IS NULL AND r.client_contact LIKE '%@%' AND s.is_demo = 0
       AND r.slot_date BETWEEN ? AND ? AND r.decided_at <= ?
       AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.request_id = r.id AND o.kind = 'appointment.reminder' AND o.request_revision = r.revision)
-      ORDER BY r.slot_date, r.start_min LIMIT 500`).bind(addDays(iso.slice(0,10),-1),addDays(iso.slice(0,10),2),new Date(now.getTime()-2*3600000).toISOString()).all();
+      ORDER BY r.slot_date, r.start_min LIMIT 500`).bind(addDays(iso.slice(0, 10), -1), addDays(iso.slice(0, 10), 2), new Date(now.getTime() - 2 * 3600000).toISOString()).all();
     for (const request of due) {
-      const remaining = localToUtc(request.slot_date,request.start_min,request.timezone)-now;
-      if (remaining > 2*3600000 && remaining <= 24*3600000) await notifyReminder({ db,mail,now,origin:new URL(env.PUBLIC_ORIGIN).origin },{ id:request.salon_id,name:request.salon_name,is_demo:0 },request);
+      const remaining = localToUtc(request.slot_date, request.start_min, request.timezone) - now;
+      if (remaining > 2 * 3600000 && remaining <= 24 * 3600000) await notifyReminder({ db, mail, now, origin: new URL(env.PUBLIC_ORIGIN).origin }, { id: request.salon_id, name: request.salon_name, is_demo: 0 }, request);
     }
   }
   if (mail && mail.provider) await deliverDue(db, env, mail, now, { limit: 50, fetchImpl, productName });
@@ -6613,7 +7939,7 @@ return { expireForSalon, erasePersonalData, dailyMaintenance };
 })();
 
 // src/stats.js
-const __m26 = (() => {
+const __m33 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Privacy-friendly results: one counter per salon, day and step. No cookies,
 // no IP addresses, no per-visitor records. Link previews and bots are not counted.
@@ -6655,70 +7981,247 @@ async function funnel(db, salonId, fromDay) {
 return { FUNNEL, isBot, bump, seed, funnel };
 })();
 
-// src/availability.js
-const __m27 = (() => {
+// src/network.js
+const __m34 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-const { isoWeekday, localToUtc, localNow } = __m9;
+// One route pairs two exact services. Identity and commercial terms are pinned
+// at invitation. Drift suspends the route until the original terms are restored
+// or both owners approve a new invitation. Never traverse a second link.
+const { HttpError } = __m6;
+const { hasAccess } = __m2;
+const { rankAlternatives } = __m30;
+const { compatible } = __m29;
+const { salonById, getService } = __m10;
 
-/** One SQL predicate used by creation, confirmation and rescheduling. No read/write race. */
-function availabilityGuard(salonId, slot, now, excludeId = 0, confirmedOnly = false) {
+const joins = `FROM routes n JOIN salons a ON a.id = n.source_id JOIN salons b ON b.id = n.target_id
+  JOIN services x ON x.id = n.source_service AND x.salon_id = a.id
+  JOIN services y ON y.id = n.target_service AND y.salon_id = b.id`;
+const matches = `a.is_demo = 0 AND b.is_demo = 0 AND x.active = 1 AND y.active = 1
+  AND a.slug = n.source_slug AND b.slug = n.target_slug
+  AND a.name = n.source_name AND b.name = n.target_name
+  AND a.address = n.source_address AND b.address = n.target_address
+  AND a.currency = n.currency AND b.currency = n.currency
+  AND a.timezone = n.timezone AND b.timezone = n.timezone
+  AND x.name = n.service_name AND y.name = COALESCE(n.target_service_name, n.service_name)
+  AND x.duration_min = n.base_min AND y.duration_min = n.target_min
+  AND x.price_cents = n.price_cents AND y.price_cents = n.target_cents
+  AND ((n.channel = 'relay' AND n.base_min = n.target_min AND n.price_cents = n.target_cents)
+    OR (n.channel = 'nexus' AND n.fee_percent BETWEEN 1 AND 25 AND n.target_min >= n.base_min AND n.target_cents <= n.price_cents))`;
+
+const matchingRoutes = `SELECT n.id ${joins} WHERE ${matches}`;
+
+// Invitations cost nothing to send, so their limits are per sender: one salon
+// cannot fill another salon's connection capacity or its list of invitations.
+const LIMITS = Object.freeze({
+  destinationsPerService: 3, // approved or waiting, per service of the inviting salon
+  approvedPerDestination: 100, // confirmed connections a salon can receive
+  waitingPerSender: 10, // unanswered invitations one salon can have out at a time
+  waitingPerPair: 3, // unanswered invitations from one salon to the same salon
+});
+const INVITATION_DAYS = 7;
+
+function channelName(id) {
+  return id === 'nexus' ? 'Nexus' : id === 'relay' ? 'Relay' : 'Reflow';
+}
+
+function since(c) {
+  return new Date(c.now.getTime() - 90 * 86400000).toISOString();
+}
+
+// Failures exclude client cancellations and no-shows. Count a destination's
+// final outcomes only, across Nexus requests created in the last 90 days.
+async function trackRecord(c, targetId) {
+  return c.db.prepare(`SELECT COUNT(CASE WHEN outcome = 'completed' THEN 1 END) AS completed,
+    COUNT(CASE WHEN status IN ('expired','declined') AND COALESCE(canceled_by,'') <> 'client'
+      THEN 1 END) AS missed FROM requests
+    WHERE salon_id = ? AND channel = 'nexus' AND created_at >= ?`).bind(targetId, since(c)).first();
+}
+
+async function alternatives(c, source, service, prefs, offersFor) {
+  if (!c.config.networkEnabled || source.is_demo || !hasAccess(source, c.billing, c.now)) return [];
+  const { results } = await c.db.prepare(`SELECT n.* ${joins} WHERE n.source_id = ? AND n.source_service = ?
+    AND n.approved_at IS NOT NULL AND ${matches} ORDER BY n.id LIMIT 3`).bind(source.id, service.id).all();
+  const options = await Promise.all(results.map(async (route) => {
+    const target = await salonById(c.db, route.target_id);
+    const item = await getService(c.db, route.target_id, route.target_service);
+    if (!compatible(source, service, target, item, route) || !hasAccess(target, c.billing, c.now)) return null;
+    let slots;
+    try {
+      slots = await offersFor(c, target, item, { prefs, route, source });
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 503) return null;
+      throw err;
+    }
+    if (!slots.offers.length) return null;
+    const stats = route.channel === 'nexus' ? await trackRecord(c, target.id) : {};
+    return { route, offer: slots.offers[0], ...stats };
+  }));
+  return rankAlternatives(options.filter(Boolean));
+}
+
+async function inbound(c, rawId, target, service) {
+  if (rawId === null) return {};
+  if (!c.config.networkEnabled || !/^[1-9]\d{0,14}$/.test(rawId)) throw new HttpError(409, 'Connection unavailable.');
+  const route = await c.db.prepare(`SELECT n.* ${joins} WHERE n.id = ? AND n.target_id = ? AND n.target_service = ?
+    AND n.approved_at IS NOT NULL AND ${matches}`).bind(Number(rawId), target.id, service.id).first();
+  const source = route && await salonById(c.db, route.source_id);
+  if (!source || !hasAccess(source, c.billing, c.now) || !hasAccess(target, c.billing, c.now)) {
+    throw new HttpError(409, 'Connection unavailable.');
+  }
+  return { route, source };
+}
+
+// Recheck approval and the source subscription/policy in the same statement
+// that acquires the destination chair. Destination terms have their own guard.
+function routeGuard({ route, source }) {
+  if (!route) return { sql: '1', params: [] };
   return {
-    sql: `COALESCE((SELECT MAX(capacity) FROM windows WHERE salon_id = ? AND weekday = ? AND start_min <= ? AND end_min >= ?), 0)
-      > (SELECT COUNT(*) FROM requests WHERE salon_id = ? AND kind = 'offer' AND ${confirmedOnly ? "status = 'confirmed'" : "status IN ('pending', 'confirmed')"}
-        AND id <> ? AND slot_date = ? AND start_min < ? AND end_min > ?
-        AND (status = 'confirmed' OR hold_expires_at IS NULL OR hold_expires_at > ?))
-      + COALESCE((SELECT SUM(capacity) FROM time_blocks WHERE salon_id = ? AND slot_date = ? AND start_min < ? AND end_min > ?), 0)`,
-    params: [salonId, isoWeekday(slot.slot_date), slot.start_min, slot.end_min, salonId, excludeId, slot.slot_date, slot.end_min, slot.start_min,
-      now.toISOString(), salonId, slot.slot_date, slot.end_min, slot.start_min],
+    sql: `EXISTS (${matchingRoutes} AND n.id = ? AND n.approved_at IS NOT NULL AND n.fee_percent = ? AND n.created_at = ?
+      AND n.source_id = ? AND n.source_service = ? AND n.target_id = ? AND n.target_service = ? AND n.channel = ?
+      AND n.price_cents = ? AND n.base_min = ? AND n.service_name = ?
+      AND a.billing_status = ? AND a.billing_period_end IS ? AND a.trial_ends_at IS ?
+      AND a.min_uplift_pct = ?)`,
+    params: [route.id, route.fee_percent, route.created_at,
+      route.source_id, route.source_service, route.target_id, route.target_service, route.channel,
+      route.price_cents, route.base_min, route.service_name, source.billing_status, source.billing_period_end, source.trial_ends_at, source.min_uplift_pct],
   };
 }
+return { matchingRoutes, LIMITS, INVITATION_DAYS, channelName, since, trackRecord, alternatives, inbound, routeGuard };
+})();
 
-/** Do not offer nonexistent times or appointments crossing a daylight-saving transition. */
-function validSlotInstant(slot, timezone) {
-  const start = localToUtc(slot.slot_date, slot.start_min, timezone);
-  const end = localToUtc(slot.slot_date, slot.end_min, timezone);
-  const roundtrip = localNow(timezone, start);
-  return roundtrip.date === slot.slot_date && roundtrip.min === slot.start_min &&
-    end.getTime() - start.getTime() === (slot.end_min - slot.start_min) * 60000;
+// src/views/search.js
+const __m35 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { html } = __m19;
+const { addDays, localNow, parseTime } = __m9;
+const { DEFAULTS } = __m8;
+const { HttpError } = __m6;
+const { channelName } = __m34;
+const { langField } = __m20;
+
+function preferences(c, salon, params) {
+  const today = localNow(salon.timezone, c.now).date;
+  const last = addDays(today, DEFAULTS.horizonDays - 1);
+  const dateOnly = params.get('day') || '';
+  const after = params.get('after') || '';
+  const until = params.get('until') || '';
+  const untilMin = until ? parseTime(until) : 1440;
+  const fromMin = after ? parseTime(after) : 0;
+  if (untilMin === null || fromMin === null || fromMin >= untilMin || (dateOnly && (
+    !/^\d{4}-\d{2}-\d{2}$/.test(dateOnly) || dateOnly < today || dateOnly > last ||
+    addDays(dateOnly, 0) !== dateOnly
+  ))) throw new HttpError(400, 'Choose a valid option.');
+  return { today, last, dateOnly, after, fromMin, until, untilMin };
 }
 
-function canClientCancel(request, salon, now) {
-  if (request.outcome || !['pending', 'confirmed'].includes(request.status)) return false;
-  if (request.status === 'pending') return true;
-  return localToUtc(request.slot_date, request.start_min, salon.timezone).getTime() - now.getTime() >= salon.cancel_notice_min * 60000;
+function offerPath(slug, serviceId, prefs, route) {
+  const query = new URLSearchParams({ service: String(serviceId) });
+  if (prefs?.dateOnly) query.set('day', prefs.dateOnly);
+  if (prefs?.after) query.set('after', prefs.after);
+  if (prefs?.until) query.set('until', prefs.until);
+  if (route) query.set('via', String(route.id));
+  return `/s/${slug}/offers?${query}`;
 }
-return { availabilityGuard, validSlotInstant, canClientCancel };
+
+function searchFields({ prefs, route }) {
+  return html`<input type="hidden" name="day" value="${prefs?.dateOnly || ''}">
+    <input type="hidden" name="after" value="${prefs?.after || ''}">
+    <input type="hidden" name="until" value="${prefs?.until || ''}">
+    ${route ? html`<input type="hidden" name="via" value="${route.id}">` : ''}`;
+}
+
+function searchBox(c, salon, service, prefs, route = null, privatePath = '') {
+  if (!prefs) return '';
+  const t = c.t;
+  const path = privatePath || `/s/${salon.slug}/offers`;
+  return html`<form method="get" action="${path}" class="search-box">
+    ${langField(c)}<input type="hidden" name="service" value="${service.id}">
+    ${route ? html`<input type="hidden" name="via" value="${route.id}">` : ''}
+    <div><label for="day">${t('Date')} · ${t('(optional)')}</label>
+    <input type="date" name="day" id="day" min="${prefs.today}" max="${prefs.last}" value="${prefs.dateOnly}"></div>
+    <div><label for="after">${t('From')}</label><input type="time" name="after" id="after" value="${prefs.after}"></div>
+    <div><label for="until">${t('Finish by')}</label><input type="time" name="until" id="until" value="${prefs.until}"></div>
+    <button class="btn btn-outline">${t('Search')}</button>
+    <div class="small muted">${salon.timezone} ${prefs.dateOnly || prefs.after || prefs.until ? html`· <a href="${c.link(privatePath || offerPath(salon.slug, service.id, null, route))}">${t('All')}</a>` : ''}</div>
+  </form>`;
+}
+
+function referrals(c, salon, { prefs, route, peers = [], offers = [] }) {
+  const t = c.t;
+  if (route) return html`<aside class="referral"><span class="eyebrow">${channelName(route.channel)}</span>
+    <p><a href="${c.link(offerPath(route.source_slug, route.source_service, prefs))}">${route.source_name}</a>
+     → <strong>${salon.name}</strong><br>${salon.address}</p>
+    ${route.target_service_name && route.target_service_name !== route.service_name ? html`<p>${route.service_name} → ${route.target_service_name}</p>` : ''}
+    ${route.channel === 'nexus' ? html`<p class="small">${t('The partner pays a referral fee after your visit. Your price includes no surcharge.')}</p>` : ''}
+    <p class="small">${t('Only the receiving salon gets your contact details. The referring salon sees counts only.')}</p></aside>`;
+  if (!peers.length) return '';
+  return html`<details class="referral"${offers.length ? '' : html` open`}>
+    <summary>${t('Other locations at this price or less')} (${peers.length})</summary>
+    ${peers.map(({ route: r, offer: o }) => html`<a class="peer" href="${c.link(offerPath(r.target_slug, r.target_service, prefs, r))}">
+      <span class="eyebrow">${channelName(r.channel)}</span><strong>${r.target_name} ↗</strong>
+      <span>${r.target_address}</span><span>${o.service_name} · ${t.duration(o.total_min)}</span><strong>${t.date(o.slot_date)} · ${t.timeRange(o.start_min, o.end_min)}</strong>
+      <span>${o.upgrades.map(u => u.name).join(' + ')} · +${t.duration(o.added_min)} · ${t.money(o.price_cents, r.currency)}</span></a>`)}
+  </details>`;
+}
+return { preferences, offerPath, searchFields, searchBox, referrals };
 })();
 
 // src/quote.js
-const __m28 = (() => {
+const __m36 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-// What the client was shown travels with the choice. The engine's key names the
-// time and the upgrades; the quote adds the price and the total duration. A
-// request sent from a page that has since changed (the salon edited the price or
-// the length of the service) is then refused and the client sees the current
-// offers, instead of being stored at terms the client never saw.
+// A fingerprint of display terms, NOT a signature. POST recomputes the offer
+// and checks live data again inside the conditional write.
+const { sha256Hex } = __m1;
 
-const { findOffer } = __m8;
-
-/** The value of the radio button for one offer: engine key, price, total minutes. */
-function quotedKey(offer) {
-  return `${offer.key}~${offer.price_cents}.${offer.total_min}`;
+async function quoteOffers(result, salon, route = null, revision = null) {
+  for (const o of result.offers) {
+    o.fingerprint = await sha256Hex(JSON.stringify([
+      o.key, o.service_id, o.service_name, o.base_min, o.upgrades, o.uplift_pct,
+      salon.id, salon.slug, salon.name, salon.address, salon.currency, salon.timezone,
+      salon.cancel_notice_min, salon.hold_hours, route?.id ?? null, route?.created_at ?? null, route?.fee_percent ?? null, revision,
+    ]));
+  }
+  return result;
 }
 
-/** The current offer that matches a submitted value in time, upgrades, price and duration; otherwise null. */
-function findQuotedOffer(result, value) {
-  const text = typeof value === 'string' ? value : '';
-  const cut = text.lastIndexOf('~');
-  if (cut < 0) return null;
-  const offer = findOffer(result, text.slice(0, cut));
-  return offer && quotedKey(offer) === text ? offer : null;
+function menuTerms(salon, service) {
+  return JSON.stringify([salon.id, salon.name, salon.address, salon.currency, service.id, service.name, service.price_cents, service.duration_min]);
 }
-return { quotedKey, findQuotedOffer };
+
+function quotedKey(o) {
+  if (!o.fingerprint) throw new Error('Missing quote fingerprint');
+  return `${o.key}!${o.fingerprint}~${o.price_cents}.${o.total_min}`;
+}
+
+function findQuotedOffer(result, key) {
+  return result.offers.find((o) => quotedKey(o) === key) || null;
+}
+
+// Recheck the selected upgrades as a single JSON parameter. Large bundles
+// must not grow the SQL parameter count on a hosted database.
+function termsGuard(salon, service, offer) {
+  return {
+    sql: `EXISTS (SELECT 1 FROM services s JOIN salons b ON b.id = s.salon_id
+      WHERE s.id = ? AND b.id = ? AND s.active = 1 AND s.price_cents = ? AND s.duration_min = ? AND s.name = ?
+        AND b.slug = ? AND b.name = ? AND b.address IS ? AND b.currency = ? AND b.timezone = ?
+        AND b.cancel_notice_min = ? AND b.hold_hours = ? AND b.lead_min = ? AND b.min_uplift_pct = ?
+        AND b.billing_status = ? AND b.billing_period_end IS ? AND b.trial_ends_at IS ?
+        AND NOT EXISTS (SELECT 1 FROM json_each(?) item WHERE NOT EXISTS (
+          SELECT 1 FROM upgrades u WHERE u.id = json_extract(item.value,'$.id')
+            AND u.active = 1 AND u.needs_review = 0 AND u.salon_id = b.id
+            AND (u.stackable = 1 OR ? = 1) AND (u.service_id IS NULL OR u.service_id = s.id)
+            AND u.name = json_extract(item.value,'$.name') AND u.added_min = json_extract(item.value,'$.added_min')
+        )))`,
+    params: [service.id, salon.id, service.price_cents, service.duration_min, service.name, salon.slug, salon.name,
+      salon.address, salon.currency, salon.timezone, salon.cancel_notice_min, salon.hold_hours, salon.lead_min,
+      salon.min_uplift_pct, salon.billing_status, salon.billing_period_end, salon.trial_ends_at, JSON.stringify(offer.upgrades), offer.upgrades.length],
+  };
+}
+return { quoteOffers, menuTerms, quotedKey, findQuotedOffer, termsGuard };
 })();
 
 // src/ics.js
-const __m29 = (() => {
+const __m37 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // iCalendar (RFC 5545) output: a salon's subscribable feed of confirmed
 // appointments, and a single-event file a client can add to their calendar.
@@ -6767,7 +8270,7 @@ function calendar({ name, events, now = new Date() }) {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//RRN SaaS//Reflow//EN',
+    'PRODID:-//RRN//RRN SaaS//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     `X-WR-CALNAME:${icsText(name)}`,
@@ -6791,48 +8294,13 @@ function calendar({ name, events, now = new Date() }) {
 return { icsText, icsStamp, calendar };
 })();
 
-// engines/relay/engine.js
-const __m30 = (() => {
-// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-/*!
- * Relay engine · placeholder
- *
- * Relay routes overflow from one location to another location (or sister brand)
- * that has room, at the same price. It switches on when the first multi-location
- * customer joins; until then the SaaS shows Relay as "coming".
- *
- * Kept as its own module so it can be built, tested and licensed separately.
- */
-const ENGINE = Object.freeze({ name: 'relay', version: '0.0.0', status: 'planned' });
-return { ENGINE };
-})();
-
-// engines/nexus/engine.js
-const __m31 = (() => {
-// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-/*!
- * Nexus engine · placeholder
- *
- * Nexus shares overflow across a network of trusted partner businesses, where
- * priority is earned through reliability and can never be bought. It is the last
- * tier to switch on; until then the SaaS shows Nexus as "coming".
- *
- * Kept as its own module so it can be built, tested and licensed separately.
- */
-const ENGINE = Object.freeze({ name: 'nexus', version: '0.0.0', status: 'planned' });
-return { ENGINE };
-})();
-
 // src/plans.js
-const __m32 = (() => {
+const __m38 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-// Subscription tiers. One product, one login; each tier switches on its own
-// engine module. Only Reflow is live so far; the others collect interest.
-
 const { tk } = __m18;
 const { ENGINE: REFLOW } = __m8;
-const { ENGINE: RELAY } = __m30;
-const { ENGINE: NEXUS } = __m31;
+const { ENGINE: RELAY } = __m29;
+const { ENGINE: NEXUS } = __m30;
 
 const PLANS = [
   {
@@ -6849,21 +8317,21 @@ const PLANS = [
     id: 'relay',
     name: 'Relay',
     engine: RELAY,
-    status: 'coming',
+    status: 'pilot',
     scope: tk('Several locations'),
     pitch: tk('When one location is full, route the client to your location or sister brand that has room, at the same price.'),
-    features: [tk('Everything in Reflow'), tk('Overflow routed between your locations'), tk('One view across all locations')],
-    price: tk('Opens with the first multi-location salon'),
+    features: [tk('Everything in Reflow'), tk('Overflow routed between your locations'), tk('Requests from the last 90 days')],
+    price: tk('Pilot'),
   },
   {
     id: 'nexus',
     name: 'Nexus',
     engine: NEXUS,
-    status: 'coming',
+    status: 'pilot',
     scope: tk('Partner network'),
     pitch: tk('Share overflow with trusted partner businesses. Priority is earned through reliability, never bought.'),
     features: [tk('Everything in Relay'), tk('Overflow shared with partner businesses'), tk('Trust-based priority')],
-    price: tk('Later'),
+    price: tk('Pilot'),
   },
 ];
 
@@ -6872,20 +8340,20 @@ return { PLANS, planById };
 })();
 
 // src/views/dashboard.js
-const __m33 = (() => {
+const __m39 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // The salon's main page: what needs an answer, what is coming up, and results.
 
 const { html } = __m19;
 const { appPage, notice } = __m20;
-const { contactKind } = __m21;
+const { contactKind } = __m24;
 const { translator, tk, LOCALE_NAMES, htmlLang } = __m18;
 const { RETENTION_DAYS } = __m0;
 
 const FLASH = {
   confirmed: ['ok', tk('Confirmed. The client’s page now shows it as confirmed.')],
   declined: ['ok', tk('Declined. The client’s page now offers them another time.')],
-  closed: ['ok', tk('Marked as contacted.')],
+  closed: ['ok', tk('Closed')],
   full: ['error', tk('That time is already at capacity. Add free chairs in Quiet hours to confirm it, or decline it.')],
   decided: ['info', tk('That request was already answered.')],
   service_added: ['ok', tk('Service added.')],
@@ -6902,7 +8370,7 @@ const FLASH = {
   password_saved: ['ok', tk('Password changed. Other devices have been logged out.')],
   interest: ['ok', tk('Noted. You will hear from us when it opens.')],
   welcome: ['ok', tk('Your account is ready. A few short steps and your request page is live.')],
-  setup_done: ['ok', tk('Your services, upgrades and quiet hours are set up. Your request page is live.')],
+  setup_done: ['ok', tk('Settings saved.')],
   calendar_new: ['ok', tk('New calendar address created. The old one no longer works.')],
   subscribed: ['ok', tk('Thank you! Your subscription becomes active as soon as the payment provider confirms it.')],
   demo: ['ok', tk('Welcome to the demo. Everything here is sample data you can change freely.')],
@@ -6965,13 +8433,16 @@ function confirmationMessage(salon, r) {
 function waitlistMessage(salon, r) {
   const tc = translator(r.locale);
   const first = r.client_name ? r.client_name.split(' ')[0] : '';
-  return tc('Hi {name}, this is {salon}. A place has opened up for {service}:', { name: first, salon: salon.name, service: r.service_name });
+  return tc('Hi {name}, this is {salon}. Please check your private waitlist link for {service} or reply to us. We still need to confirm the time.', { name: first, salon: salon.name, service: r.service_name });
 }
 
 function statusLabel(c, r) {
   const t = c.t;
+  if (r.outcome === 'completed') return t('Completed');
+  if (r.outcome === 'no_show') return t('No-show');
+  if (r.outcome === 'canceled') return t('Canceled');
   if (r.status === 'pending') return r.kind === 'waitlist' ? t('Waitlist') : t('Waiting for you');
-  return t({ confirmed: tk('Confirmed'), declined: tk('Declined'), expired: tk('Expired'), closed: tk('Contacted') }[r.status] || tk('Request'));
+  return t({ confirmed: tk('Confirmed'), declined: tk('Declined'), expired: tk('Expired'), closed: tk('Closed') }[r.status] || tk('Request'));
 }
 
 /** Clients may write in another language than the dashboard's: show which, so the owner replies in it. */
@@ -6983,22 +8454,23 @@ function clientLanguage(c, r) {
 function requestCard(c, r, { actions = true } = {}) {
   const t = c.t;
   const salon = c.user.salon;
-  const message = r.status === 'confirmed' && r.client_name ? confirmationMessage(salon, r) : '';
+  const message = r.status === 'confirmed' && !r.outcome && r.client_name ? confirmationMessage(salon, r) : '';
   const subject = translator(r.locale)('Your appointment at {salon}', { salon: salon.name });
   return html`<li class="request is-${r.status}">
   <div class="request-top">
     <span class="request-when">${t.date(r.slot_date)}, <span class="num">${t.timeRange(r.start_min, r.end_min)}</span></span>
     <span class="badge badge-${r.status}">${statusLabel(c, r)}</span>
   </div>
-  <div>${what(r)}</div>
+  <div><span class="eyebrow">${r.channel}</span> · ${what(r)}</div>
   <div class="muted">${t('{total} instead of {base}', { total: t.duration(r.total_min), base: t.duration(r.base_min) })}, ${t.money(r.price_cents, r.currency)} (${t('standard price')})</div>
   <div class="request-who"><span>${r.client_name || t('Client')}</span>, ${contactLink(c, r.client_contact)}${clientLanguage(c, r)}</div>
   <div class="small muted">${t('Reference {ref}', { ref: r.ref })}</div>
+  ${r.status === 'pending' && r.hold_expires_at ? html`<div class="small">${t('Held until')} · ${t.instant(r.hold_expires_at, salon.timezone)}</div>` : ''}
   ${
     actions && r.status === 'pending'
       ? html`<div class="actions">
-    <form class="inline" method="post" action="/app/requests/${r.id}/confirm"><button class="btn btn-confirm" type="submit">${t('Confirm')}</button></form>
-    <form class="inline" method="post" action="/app/requests/${r.id}/decline"><button class="btn btn-outline" type="submit">${t('Decline')}</button></form>
+    <form class="inline" method="post" action="/app/requests/${r.id}/confirm"><input type="hidden" name="revision" value="${r.revision}"><button class="btn btn-confirm" type="submit">${t('Confirm')}</button></form>
+    <form class="inline" method="post" action="/app/requests/${r.id}/decline"><input type="hidden" name="revision" value="${r.revision}"><button class="btn btn-outline" type="submit">${t('Decline')}</button></form>
   </div>`
       : ''
   }
@@ -7033,34 +8505,31 @@ function waitlistCard(c, r) {
     r.status === 'pending'
       ? html`<div class="actions">
     ${contactActions(c, r.client_contact, message, translator(r.locale)('Your appointment at {salon}', { salon: salon.name }))}
-    <form class="inline" method="post" action="/app/requests/${r.id}/close"><button class="btn btn-outline btn-small" type="submit">${t('Mark as contacted')}</button></form>
+    <form class="inline" method="post" action="/app/requests/${r.id}/close" data-confirm="${t('Closing stops this client from requesting a time through this link. Continue?')}" ><input type="hidden" name="revision" value="${r.revision}"><button class="btn btn-outline btn-small" type="submit">${t('Close waitlist entry')}</button></form>
   </div>`
       : ''
   }
 </li>`;
 }
 
-function pct(part, whole) {
-  return whole > 0 ? Math.round((part / whole) * 100) : 0;
-}
-
 function funnelPanel(c, f) {
   const t = c.t;
-  const max = Math.max(1, f.view);
   const steps = [
-    [t('Visits to your page'), f.view, null],
-    [t('Saw upgraded times'), f.offers, pct(f.offers, f.view)],
-    [t('Sent a request'), f.request, pct(f.request, f.offers)],
-    [t('Confirmed'), f.confirmed, pct(f.confirmed, f.request)],
+    [t('Salon page views'), f.view],
+    [t('Offer page views'), f.offers],
+    [t('Requests received'), f.request],
+    [t('Confirmed'), f.confirmed],
   ];
+  const max = Math.max(1, f.view, f.offers, f.request, f.confirmed);
   return html`<section class="panel funnel" aria-labelledby="funnel-h">
   <h2 id="funnel-h">${t('Last 30 days')}</h2>
+  <p class="small muted">${t('Each opening of a page counts as one view.')}</p>
   <ol class="funnel-steps">
     ${steps.map(
-      ([label, n, p]) => html`<li>
+      ([label, n]) => html`<li>
       <span class="funnel-label">${label}</span>
       <progress max="${max}" value="${n}" aria-hidden="true"></progress>
-      <span class="funnel-n num">${n}${p === null ? '' : html` <small>${t('{pct}% of the step before', { pct: p })}</small>`}</span>
+      <span class="funnel-n num">${n}</span>
     </li>`,
     )}
   </ol>
@@ -7076,7 +8545,7 @@ function dashboardView(c, d) {
   const steps = [
     [d.setup.services > 0, d.setup.services > 0 ? '/app/services' : '/app/setup', d.setup.services > 0 ? t('Add the services clients book') : t('Pick your salon type and enter your prices')],
     [d.setup.readyServices > 0, '/app/upgrades', t('Add upgrades that add extra time')],
-    [d.setup.windows > 0, '/app/hours', t('Mark the hours that are usually quiet')],
+    [d.setup.bookable > 0, '/app/hours', t('Mark the hours that are usually quiet')],
     [false, '/app/share', t('Share your link and put up the QR code')],
   ];
   const ready = steps.slice(0, 3).every((s) => s[0]);
@@ -7088,6 +8557,8 @@ function dashboardView(c, d) {
   </div>
 </div>
 ${flash(c, d.flash)}
+${d.setup.review ? notice('info', html`<a href="/app/upgrades">${t('Review required. Edit and save the service before use.')}</a>`) : ''}
+${d.setup.services && d.setup.bookable < d.setup.services ? html`<p><a href="/app/services">${t('Services')} · ${d.setup.bookable}/${d.setup.services} · ${t('Quiet hours')}</a></p>` : ''}
 ${
   ready
     ? ''
@@ -7099,21 +8570,13 @@ ${
 </section>`
 }
 
-<h2 class="visually-hidden">${t('Results so far')}</h2>
-<dl class="ledger">
-  <div><dt>${t('Requests received')}</dt><dd>${m.offers}</dd></div>
-  <div><dt>${t('Confirmed')}</dt><dd>${m.confirmed}</dd></div>
-  <div><dt>${t('Booked value')}</dt><dd>${revenue}</dd></div>
-  <div class="proof"><dt>${t('Discount given')}</dt><dd>${t.money(m.discount_cents, salon.currency)}</dd></div>
-</dl>
-
-<p class="small muted">${t('Booked value is not collected revenue. Mark completed services in Appointments.')} <a href="/app/appointments">${t('Appointments')}</a></p>
-<dl class="ledger ledger-two"><div><dt>${t('Completed service value')}</dt><dd>${m.completed.length ? m.completed.map((r) => t.money(r.cents,r.currency)).join(' + ') : t.money(0,salon.currency)}</dd></div><div><dt>${t('Completed')}</dt><dd>${m.completed.reduce((sum,r)=>sum+r.n,0)}</dd></div></dl>
+<div class="actions"><a class="btn btn-primary" href="/app/recovery">${t('Missed booking')}</a></div>
 <h2>${t('Waiting for you')}</h2>
+${d.pending.length ? html`<p class="small muted">${t('Check staff and equipment. A connected calendar is updated on confirmation.')}</p>` : ''}
 ${
   d.pending.length
     ? html`<ul class="requests">${d.pending.map((r) => requestCard(c, r))}</ul>`
-    : html`<p class="empty">${t('No requests waiting.')} ${ready ? t('Share your link where clients find you fully booked.') : t('Finish the steps above, then share your link.')}</p>`
+    : html`<p class="empty">${t('No requests waiting.')} ${ready ? t('Create a private invitation for the missed time. Public links only open the waitlist.') : t('Finish the steps above, then share your link.')}</p>`
 }
 
 ${d.waitlist.length ? html`<h2>${t('Waitlist')}</h2><ul class="requests">${d.waitlist.map((r) => waitlistCard(c, r))}</ul>` : ''}
@@ -7125,6 +8588,16 @@ ${
     : html`<p class="empty">${t('Confirmed appointments from your request page appear here and in your calendar feed (see Settings).')}</p>`
 }
 
+<h2 class="visually-hidden">${t('Results so far')}</h2>
+<dl class="ledger">
+  <div><dt>${t('Requests received')}</dt><dd>${m.offers}</dd></div>
+  <div><dt>${t('Confirmed')}</dt><dd>${m.confirmed}</dd></div>
+  <div><dt>${t('Booked value')}</dt><dd>${revenue}</dd></div>
+  <div class="proof"><dt>${t('Discount given')}</dt><dd>${t.money(m.discount_cents, salon.currency)}</dd></div>
+</dl>
+
+<p class="small muted">${t('Booked value is not collected revenue. Mark completed services in Appointments.')} <a href="/app/appointments">${t('Appointments')}</a></p>
+<dl class="ledger ledger-two"><div><dt>${t('Completed service value')}</dt><dd>${m.completed.length ? m.completed.map((r) => t.money(r.cents, r.currency)).join(' + ') : t.money(0, salon.currency)}</dd></div><div><dt>${t('Completed')}</dt><dd>${m.completed.reduce((sum, r) => sum + r.n, 0)}</dd></div></dl>
 ${funnelPanel(c, d.funnel)}
 
 ${
@@ -7151,7 +8624,7 @@ return { FLASH, flash, contactActions, confirmationMessage, dashboardView };
 })();
 
 // src/money.js
-const __m34 = (() => {
+const __m40 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Prices are stored as integer minor units (cents) and never as floats.
 
@@ -7180,17 +8653,17 @@ return { CURRENCIES, parseMoney, centsToInput };
 })();
 
 // src/views/settings.js
-const __m35 = (() => {
+const __m41 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Settings, plan and billing, audit log.
 
 const { html } = __m19;
 const { appPage, errorFor, invalid, formErrors, notice, selected, checked } = __m20;
-const { flash } = __m33;
-const { CURRENCIES } = __m34;
+const { flash } = __m39;
+const { CURRENCIES } = __m40;
 const { timeZones } = __m9;
 const { MIN_UPLIFT_PCT } = __m8;
-const { PLANS } = __m32;
+const { PLANS } = __m38;
 const { LOCALES, LOCALE_NAMES, tk } = __m18;
 
 const NOTICE_OPTIONS = [
@@ -7271,6 +8744,9 @@ ${flash(c, flashCode)}
           ${CURRENCIES.map((cur) => html`<option value="${cur}"${selected(cur === v.currency)}>${cur}</option>`)}
         </select>
         ${errorFor(errors, 'currency')}
+        ${errors.currency && CURRENCIES.includes(v.currency) && v.currency !== salon.currency ? html`<label class="check">
+          <input type="checkbox" name="accept_currency" value="${v.currency}">${t('Keep these amounts in {currency}.', { currency: v.currency })}
+        </label>` : ''}
       </div>
     </div>
     <div class="row row-2">
@@ -7402,7 +8878,7 @@ function planView(c, { interest, flashCode = '', banners = [], billing }) {
   const salon = c.user.salon;
   const canSubscribe = billing.enabled && !['active', 'past_due'].includes(salon.billing_status) && !salon.is_demo;
   const body = html`
-<div class="page-head"><div><h1>${t('Plan')}</h1><p class="muted">${t('One account, three levels.')}</p></div></div>
+<div class="page-head"><div><h1>${t('Plan')}</h1><p class="muted">${t('Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.')}</p></div></div>
 ${flash(c, flashCode)}
 ${
   billing.enabled
@@ -7426,6 +8902,8 @@ ${
     <div class="tier-state">${
       live
         ? html`${t('Your plan')}<br><span class="small muted">${billing.enabled ? planOffer(c) : t(p.price)}</span>`
+        : c.config.networkEnabled
+          ? html`<a class="btn btn-outline" href="/app/network">${t('Pilot')} · ${t('Connections')}</a>`
         : asked
           ? html`${t('On the list')}<br><span class="small muted">${t('We will tell you when it opens')}</span>`
           : html`<form method="post" action="/app/plan/interest"><input type="hidden" name="tier" value="${p.id}"><button class="btn btn-outline btn-small" type="submit">${t('Tell me when {plan} opens', { plan: p.name })}</button></form>`
@@ -7454,6 +8932,11 @@ const EVENT_LABELS = {
   'request.closed': tk('Waitlist request handled'),
   'billing.updated': tk('Subscription changed'),
   'setup.applied': tk('Set up from a template'),
+  'connection.invited': tk('Connection invitation sent'),
+  'connection.approved': tk('Connection confirmed'),
+  'connection.removed': tk('Connection removed'),
+  'connection.blocked': tk('Salon blocked'),
+  'connection.unblocked': tk('Salon unblocked'),
 };
 
 const BILLING_STATUS = {
@@ -7515,13 +8998,25 @@ function describeEvent(c, e, currency) {
 function auditView(c, { chain, events, banners = [] }) {
   const t = c.t;
   const currency = c.user.salon.currency;
+  const state = !chain.ok
+    ? notice(
+        'error',
+        chain.problem === 'key'
+          ? t('This log is signed, but this server is missing its secret key, so it cannot be checked.')
+          : t('Chain broken at entry {id}. An entry was changed or removed outside the app.', { id: chain.brokenAt }),
+      )
+    : notice('ok', t.n(chain.count, 'Chain intact: {n} entry checked, none changed.', 'Chain intact: {n} entries checked, none changed.'));
+  const signature = !chain.ok
+    ? ''
+    : !chain.keyed
+      ? t('Entries are not signed: this server has no secret key.')
+      : chain.signed
+        ? t('Entries are signed with the server’s secret key, so they cannot be rewritten from the database alone.')
+        : t('Entries written before signing was switched on are not signed yet. Your next change signs the log.');
   const body = html`
-<div class="page-head"><div><h1>${t('Audit log')}</h1><p class="muted">${t('Each entry carries the fingerprint of the one before it, so a changed or deleted entry breaks the chain.')}</p></div></div>
-${
-  chain.ok
-    ? notice('ok', t.n(chain.count, 'Chain intact: {n} entry checked, none changed.', 'Chain intact: {n} entries checked, none changed.'))
-    : notice('error', t('Chain broken at entry {id}. An entry was changed or removed outside the app.', { id: chain.brokenAt }))
-}
+<div class="page-head"><div><h1>${t('Audit log')}</h1><p class="muted">${t('Each entry carries the fingerprint of the one before it, so changing or removing an earlier entry breaks the chain. Keep a copy of the latest fingerprint to notice if newer entries are removed.')}</p></div></div>
+${state}
+${signature ? html`<p class="small muted">${signature}</p>` : ''}
 <ul class="events">${events.map(
     (e) => html`<li>
     <time datetime="${e.created_at}">${t.instant(e.created_at, c.user.salon.timezone)}</time>
@@ -7536,13 +9031,13 @@ return { NOTICE_MINUTES, settingsView, planOffer, billingLine, planView, auditVi
 })();
 
 // src/views/landing.js
-const __m36 = (() => {
+const __m42 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 const { html, raw } = __m19;
 const { sitePage, langField } = __m20;
-const { PLANS } = __m32;
+const { PLANS } = __m38;
 const { RETENTION_DAYS } = __m0;
-const { planOffer } = __m35;
+const { planOffer } = __m41;
 
 const ARROW = raw(
   '<svg viewBox="0 0 40 40" aria-hidden="true" focusable="false"><path d="M6 20h26m-9-9 9 9-9 9" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -7558,12 +9053,12 @@ function landingView(c, user) {
     : '';
   const body = html`
 <section class="hero"><div class="wrap">
-  <h1>${t('Turn “fully booked” into a booked client.')}</h1>
-  <p class="lead">${t('When a client can’t get the time they wanted, {product} offers them a longer, upgraded appointment in your quiet hours, at your normal price. Your slow afternoons fill up and you never discount.', { product: name })}</p>
+  <h1>${t('Saturday is full. Tuesday has room.')}</h1>
+  <p class="lead">${t('When the requested time is taken, send a {product} link. Offer extra care in a quiet hour at the usual price. You confirm each visit.', { product: name })}</p>
   <div class="actions">
     <a class="btn btn-primary" href="${user ? '/app' : c.link('/signup')}">${start}</a>
     ${user ? '' : demoForm}
-    <a class="btn btn-link" href="#how">${t('See how it works')}</a>
+    ${c.config.demoEnabled ? html`<a class="btn btn-link" href="/demo/network">${t('Try a partner booking (English demo)')}</a>` : html`<a class="btn btn-link" href="#how">${t('See how it works')}</a>`}
   </div>
 
   <div class="demo" role="img" aria-label="${t('Example: Saturday is fully booked when the client wanted 11:00. {product} offers Tuesday 13:30 instead: cut and finish plus deep conditioning, 60 minutes instead of 45, for the same {price}.', { product: name, price })}">
@@ -7591,16 +9086,16 @@ function landingView(c, user) {
 <section class="section" id="how"><div class="wrap">
   <h2>${t('How it works')}</h2>
   <ol class="steps">
-    <li><h3>${t('Share your link')}</h3><p class="muted">${t('Put it where clients find you full: the “fully booked” message on your booking page, your Instagram bio, your auto-reply, a QR code at the desk.')}</p></li>
-    <li><h3>${t('The client picks an upgrade')}</h3><p class="muted">${t('They choose the service they wanted and see up to three upgraded times in your quiet hours, in their own language. No account, no app.')}</p></li>
-    <li><h3>${t('You confirm')}</h3><p class="muted">${t('You get an email, confirm with one tap, and send the ready-made message by WhatsApp, text or email. Confirmed appointments appear in your calendar.')}</p></li>
+    <li><h3>${t('Share your link')}</h3><p class="muted">${t('Create a private invitation for the missed time. Public links only open the waitlist.')}</p></li>
+    <li><h3>${t('The client picks a time')}</h3><p class="muted">${t('Clients see the extra care, the finish time and the price. They can also wait for another opening.')}</p></li>
+    <li><h3>${t('You confirm')}</h3><p class="muted">${t('Check staff and equipment. A connected calendar is updated on confirmation.')}</p></li>
   </ol>
 </div></section>
 
 <section class="section"><div class="wrap">
   <h2>${t('Rules {product} never breaks', { product: name })}</h2>
   <div class="rules">
-    <div><h3>${t('Same price, every time')}</h3><p>${t('The client pays exactly your listed price. {product} cannot create a discount, and the database refuses one even if someone tries.', { product: name })}</p></div>
+    <div><h3>${t('Same price, every time')}</h3><p>${t('{product} keeps the listed service price. You collect payment at the salon.', { product: name })}</p></div>
     <div><h3>${t('Noticeably more care')}</h3><p>${t('Every offer adds at least 30% more time, using upgrades you choose: a scalp massage, a treatment, a longer finish.')}</p></div>
     <div><h3>${t('Only in hours you choose')}</h3><p>${t('Offers land only in the quiet hours you set, and never more at once than you have free chairs.')}</p></div>
     <div><h3>${t('You stay in charge')}</h3><p>${t('Nothing is booked until you confirm it. Client details are deleted {days} days after the appointment.', { days: RETENTION_DAYS })}</p></div>
@@ -7608,14 +9103,15 @@ function landingView(c, user) {
 </div></section>
 
 <section class="section"><div class="wrap">
-  <h2>${t('One account, three levels')}</h2>
-  <p class="lead">${t('Start with one location. The next levels switch on as your business grows.')}</p>
+  <h2>${t('Connections')}</h2>
+  <p class="lead">${t('Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.')}</p>
+  ${c.config.demoEnabled ? html`<p><a class="btn btn-outline" href="/demo/network">${t('Try a partner booking (English demo)')}</a></p>` : ''}
   <ul class="tiers">
     ${PLANS.map(
       (p) => html`<li class="${p.status === 'active' ? 'tier-live' : 'tier-soon'}">
       <span class="tier-name">${p.name}<span class="tier-scope">${t(p.scope)}</span></span>
       <span>${t(p.pitch)}</span>
-      <span class="tier-state">${p.status === 'active' ? (c.billing.enabled ? planOffer(c) : t(p.price)) : t('Coming')}</span>
+      <span class="tier-state">${p.status === 'active' ? (c.billing.enabled ? planOffer(c) : t(p.price)) : c.config.networkEnabled ? t('Pilot') : t('Coming')}</span>
     </li>`,
     )}
   </ul>
@@ -7627,18 +9123,20 @@ function landingView(c, user) {
     user,
     robots: 'index, follow',
     switchPath: '/',
-    description: t('{product} turns “fully booked” into an upgraded booking in your quiet hours, at your normal price. Never a discount.', { product: name }),
+    description: t('When the requested time is taken, send a {product} link. Offer extra care in a quiet hour at the usual price. You confirm each visit.', { product: name }),
   });
 }
 return { landingView };
 })();
 
 // src/views/public.js
-const __m37 = (() => {
+const __m43 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-const { canClientCancel } = __m27;
+const { randomToken } = __m1;
+const { searchBox, searchFields, referrals, offerPath } = __m35;
+const { canClientCancel } = __m25;
 const { html } = __m19;
-const { quotedKey } = __m28;
+const { quotedKey, menuTerms } = __m36;
 const { publicPage, sitePage, errorFor, invalid, formErrors, notice, langField, rich } = __m20;
 const { RETENTION_DAYS } = __m0;
 const { tk } = __m18;
@@ -7654,7 +9152,7 @@ function salonView(c, salon, services) {
 <header class="salon-head">
   <h1>${salon.name}</h1>
   ${salonMeta(salon)}
-  <p class="lead">${t('Fully booked when you wanted to come in? Choose your service and we will offer you a calmer time with extra care included, at the same price.')}</p>
+  <p class="lead">${t('This public page is for the waitlist. Extra care requires a private invitation.')}</p>
 </header>
 ${
   services.length
@@ -7669,10 +9167,17 @@ ${
   </a></li>`,
   )}
 </ul>
-<p class="small muted">${t('Prices are the salon’s standard prices. Upgraded appointments never cost more, or less.')}</p>`
+<p class="small muted">${t('No time is reserved. The salon will check the current price and availability with you.')}</p>`
     : html`<div class="notice notice-info"><p>${t('{salon} is not taking requests through this page yet.', { salon: salon.name })}</p></div>`
 }`;
   return publicPage(c, salon, { title: t('Request an appointment'), body, switchPath: `/s/${salon.slug}` });
+}
+
+function receiptView(c, salon) {
+  const title = c.t('Request already received');
+  const body = html`<header class="salon-head"><p>${salon.name}</p><h1>${title}</h1>
+    <p class="lead">${c.t('The salon received your earlier request. You do not need to send it again.')}</p></header>`;
+  return publicPage(c, salon, { title, body, switchPath: `/s/${salon.slug}` });
 }
 
 function offerTitle(o) {
@@ -7708,9 +9213,9 @@ function contactFields(c, salon, values, errors) {
 }
 
 function offersView(c, salon, service, result, { values = {}, errors = {}, message = '', locked = false } = {}) {
-  if (locked || result.status !== 'upgrade_redirect') return waitlistView(c, salon, service, { values, errors, message, locked });
+  if (locked || result.status !== 'upgrade_redirect') return waitlistView(c, salon, service, { values, errors, message, locked, result });
   const t = c.t;
-  const chosen = values.offer || result.offers[0].key;
+  const chosen = values.offer || (message ? '' : quotedKey(result.offers[0]));
   const body = html`
 <header class="salon-head">
   <p><a href="${c.link(`/s/${salon.slug}`)}">${salon.name}</a></p>
@@ -7718,10 +9223,15 @@ function offersView(c, salon, service, result, { values = {}, errors = {}, messa
   <p class="lead">${t('{service} with extra time added, at the usual price of {price}.', { service: service.name, price: t.money(service.price_cents, salon.currency) })}</p>
 </header>
 ${notice('info', message)}
+${result.route ? '' : salonMeta(salon)}
+${searchBox(c, salon, service, result.prefs, result.route)}
+${referrals(c, salon, result)}
 ${formErrors(c, errors)}
 <form method="post" action="/s/${salon.slug}/request" novalidate>
   ${langField(c)}
+  <input type="hidden" name="submission" value="${randomToken(18)}">
   <input type="hidden" name="service" value="${service.id}">
+  ${searchFields(result)}
   <fieldset class="offers">
     <legend>${t('Available upgraded times')}</legend>
     ${result.offers.map(
@@ -7735,17 +9245,23 @@ ${formErrors(c, errors)}
     )}
   </fieldset>
   ${errorFor(errors, 'offer')}
+  ${c.visitPass ? html`<p class="small muted">${t('Use the private link and the same phone or email you gave the salon.')}</p>` : ''}
   ${contactFields(c, salon, values, errors)}
   <button class="btn btn-primary btn-block" type="submit">${t('Send request')}</button>
-  <p class="small muted">${t('Request hold: {hours} hours. Changes and cancellations close {minutes} minutes before the appointment.', {hours:salon.hold_hours,minutes:salon.cancel_notice_min})}</p>
+  <p class="small muted">${t('Held for up to {hours} hours or until the start, whichever comes first. After confirmation, allow {minutes} minutes for changes or cancellations.', { hours: salon.hold_hours, minutes: salon.cancel_notice_min })}</p>
   <p class="small muted">${t('Nothing is booked yet: {salon} confirms your request personally.', { salon: salon.name })}</p>
-</form>`;
-  return publicPage(c, salon, { title: t('Pick your appointment'), body, switchPath: `/s/${salon.slug}/offers?service=${service.id}` });
+</form>
+  ${result.route ? '' : html`<p class="wait-choice">
+    <a href="${c.link(offerPath(salon.slug, service.id, result.prefs, result.route) + '&wait=1')}">${t('None of these times work? Join the waitlist.')}</a></p>`}`;
+  return publicPage(c, salon, { title: t('Pick your appointment'), body, switchPath: offerPath(salon.slug, service.id, result.prefs, result.route) });
 }
 
-function waitlistView(c, salon, service, { values = {}, errors = {}, message = '', locked = false } = {}) {
+function waitlistView(c, salon, service, { voluntary = false, values = {}, errors = {}, message = '', locked = false, result = {} } = {}) {
   const t = c.t;
-  const heading = locked ? t('Leave your details') : t('No upgraded time is free right now');
+  if (result.route) return publicPage(c, salon, { title: t('No appointments found.'), body: html`
+    <h1>${t('No appointments found.')}</h1>${referrals(c, salon, result)}
+    ${searchBox(c, salon, service, result.prefs, result.route)}` });
+  const heading = voluntary ? t('Join the waitlist') : result.prefs?.dateOnly || result.prefs?.after || result.prefs?.until ? t('No appointments found.') : locked ? t('Leave your details') : t('No upgraded time is free right now');
   const lead = locked
     ? t('{salon} is not offering upgraded times online at the moment. Leave your details for {service} and they will get back to you.', { salon: salon.name, service: service.name })
     : t('Leave your details for {service} and {salon} will get back to you when a place opens.', { salon: salon.name, service: service.name });
@@ -7754,21 +9270,30 @@ function waitlistView(c, salon, service, { values = {}, errors = {}, message = '
   <p><a href="${c.link(`/s/${salon.slug}`)}">${salon.name}</a></p>
   <h1>${heading}</h1>
   <p class="lead">${lead}</p>
+  <p>${service.name} · ${t.duration(service.duration_min)} · ${t.money(service.price_cents, salon.currency)}</p>
+  <p class="small muted">${t('No time is reserved. The salon will check the current price and availability with you.')}</p>
+  ${voluntary && !locked && (c.visitPass || salon.is_demo) ? html`<a href="${c.link(offerPath(salon.slug, service.id, result.prefs, result.route))}">${t('Available upgraded times')}</a>` : ''}
 </header>
 ${notice('info', message)}
+${result.route ? '' : salonMeta(salon)}
+${voluntary ? '' : searchBox(c, salon, service, result.prefs, result.route)}
+${voluntary ? '' : referrals(c, salon, result)}
 ${formErrors(c, errors)}
-<form method="post" action="/s/${salon.slug}/waitlist" novalidate>
+<form method="post" action="/s/${salon.slug}/waitlist"  novalidate>
   ${langField(c)}
+  <input type="hidden" name="submission" value="${randomToken(18)}">
   <input type="hidden" name="service" value="${service.id}">
+  <input type="hidden" name="menu" value="${menuTerms(salon, service)}">
+  ${c.visitPass ? html`<p class="small muted">${t('Use the private link and the same phone or email you gave the salon.')}</p>` : ''}
   ${contactFields(c, salon, values, errors)}
   <div class="field">
     <label for="note">${t('When suits you?')} <span class="muted">${t('(optional)')}</span></label>
-    <textarea id="note" name="note" maxlength="300"${invalid(errors, 'note')}>${values.note || ''}</textarea>
+    <textarea id="note" name="note" maxlength="300"${invalid(errors, 'note')}>${values.note || [result.prefs?.dateOnly, result.prefs?.after ? t('From') + ' ' + result.prefs.after : '', result.prefs?.until ? t('Finish by') + ' ' + result.prefs.until : ''].filter(Boolean).join(' · ')}</textarea>
     ${errorFor(errors, 'note')}
   </div>
   <button class="btn btn-primary btn-block" type="submit">${t('Join the waitlist')}</button>
 </form>`;
-  return publicPage(c, salon, { title: heading, body, switchPath: `/s/${salon.slug}/offers?service=${service.id}` });
+  return publicPage(c, salon, { title: heading, body, switchPath: offerPath(salon.slug, service.id, result.prefs, result.route) + (voluntary ? '&wait=1' : '') });
 }
 
 const STATUS_TEXT = {
@@ -7815,10 +9340,15 @@ function statusView(c, salon, r, upgrades) {
     <dt>${t('Price')}</dt><dd>${t.money(r.price_cents, r.currency)}${r.kind === 'offer' ? html`, ${t('the standard price')}` : ''}</dd>
     ${salon.address ? html`<dt>${t('Address')}</dt><dd>${salon.address}</dd>` : ''}
     ${salon.phone ? html`<dt>${t('Phone')}</dt><dd><a href="tel:${salon.phone.replace(/[^\d+]/g, '')}">${salon.phone.replace(/ /g, '\u00a0')}</a></dd>` : ''}
+    ${r.kind === 'offer' && r.status === 'pending' && r.hold_expires_at ? html`<dt>${t('Held until')}</dt><dd>${t.instant(r.hold_expires_at, salon.timezone)} · ${salon.timezone}</dd>` : ''}
+    ${r.kind === 'waitlist' ? html`<dt>${t('Waitlist')}</dt><dd>${t('No time is reserved. The salon will check the current price and availability with you.')}</dd>` : ''}
     <dt>${t('Reference')}</dt><dd class="num">${r.ref}</dd>
   </dl>
 </div>
-${r.kind === 'offer' && canClientCancel(r, salon, c.now) ? html`<div class="actions"><form method="post" action="/r/${r.token}/cancel" data-confirm="${t('Cancel this appointment?')}"><button class="btn btn-outline">${t('Cancel appointment')}</button></form>${r.kind === 'offer' ? html`<a class="btn btn-outline" href="/r/${r.token}/reschedule">${t('Change appointment')}</a>` : ''}</div>` : ''}
+${r.kind === 'offer' && canClientCancel(r, salon, c.now) ? html`<div class="actions"><form method="post" action="/r/${r.token}/cancel" data-confirm="${t('Cancel this appointment?')}"><input type="hidden" name="revision" value="${r.revision}"><button class="btn btn-outline">${t('Cancel appointment')}</button></form>${r.kind === 'offer' ? html`<a class="btn btn-outline" href="/r/${r.token}/reschedule">${t('Change appointment')}</a>` : ''}</div>` : ''}
+${r.kind === 'waitlist' && r.status === 'pending' ? html`<div class="actions">
+  ${r.pass_digest || salon.is_demo ? html`<a class="btn btn-primary" href="${c.link(`/r/${r.token}/reschedule`)}">${t('Available upgraded times')}</a>` : html`<span>${t('This public page is for the waitlist. Extra care requires a private invitation.')}</span>`}
+  <form method="post" action="/r/${r.token}/cancel"><input type="hidden" name="revision" value="${r.revision}"><button class="btn btn-outline">${t('Leave the waitlist')}</button></form></div>` : ''}
 ${confirmed && !r.outcome ? html`<p class="actions"><a class="btn btn-primary" href="/r/${r.token}/calendar.ics" download>${t('Add to calendar')}</a></p>` : ''}
 ${
   r.status === 'declined' || r.status === 'expired'
@@ -7837,8 +9367,10 @@ function privacyView(c) {
   <p class="lead">${t('What happens to your details when you use {product}.', { product: cfg.productName })}</p>
   <h2>${t('If you send a request to a salon')}</h2>
   <p>${t('The salon you write to decides what happens with your request; {product} only processes it on the salon’s behalf. We store your name, the phone number or email you give, the service and time you chose, the language you used, and the moment you agreed to be contacted.', { product: cfg.productName })}</p>
+  <p>${t('Private offers use a coded contact match for 30 days. Connected calendars receive the visit reference and times only.')}</p>
   <p>${t('Your details are used only to answer that request, including emails about it if you gave an email address. They are deleted {days} days after the appointment date (or {days} days after a waitlist request). What remains is anonymous: the service, the time and the price, for the salon’s statistics.', { days: RETENTION_DAYS })}</p>
   <p>${t('Pages for clients set no cookies and load nothing from other websites. Visits are counted per day without any personal data. There is no tracking and no advertising.')}</p>
+  <p>${t('Only the receiving salon gets your contact details. The referring salon sees counts only.')}</p>
   <h2>${t('If you run a salon account')}</h2>
   <p>${t('We store your email, a protected form of your password (never the password itself), your salon’s settings and the requests you receive. One cookie keeps you logged in. Email is sent through the provider this installation is configured with. Payments, if switched on, are handled entirely by the payment provider; this site never sees card details. You can delete your account and all of its data at any time from Settings.')}</p>
   <h2>${t('Your rights')}</h2>
@@ -7908,11 +9440,11 @@ function errorView(c, status, message) {
 </div></div>`;
   return sitePage(c, { title, body });
 }
-return { salonView, offersView, waitlistView, statusView, privacyView, termsView, legalView, errorView };
+return { salonView, receiptView, offersView, waitlistView, statusView, privacyView, termsView, legalView, errorView };
 })();
 
 // src/views/assets.js
-const __m38 = (() => {
+const __m44 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Static assets served by the app itself: one stylesheet, one small script,
 // the icon. No fonts or files are loaded from anywhere else.
@@ -8055,7 +9587,7 @@ form.inline { display: inline; }
 .field > label, .label { display: block; font-weight: 600; margin: 0 0 .35rem; }
 .hint { display: block; color: var(--muted); font-size: .875rem; margin-top: .3rem; }
 .error-text { display: block; color: var(--danger); font-size: .875rem; margin-top: .3rem; font-weight: 500; }
-input[type="text"], input[type="email"], input[type="password"], input[type="number"], input[type="time"], input[type="url"], input[type="tel"], select, textarea {
+input:not([type]), input[type="search"], input[type="date"], input[type="text"], input[type="email"], input[type="password"], input[type="number"], input[type="time"], input[type="url"], input[type="tel"], select, textarea {
   width: 100%; font: inherit; color: var(--ink);
   padding: .6rem .75rem; min-height: 44px;
   background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-sm);
@@ -8299,7 +9831,24 @@ table.list { width: 100%; border-collapse: collapse; margin: 0 0 1.5rem; }
 .funnel progress::-webkit-progress-value { background: var(--sage); border-radius: 999px; }
 .funnel progress::-moz-progress-bar { background: var(--sage); border-radius: 999px; }
 
-/* ---------- guided setup ---------- */
+.share-link + .share-link {margin-top:.55rem;padding-top:.55rem;border-top:1px solid var(--line)}
+.share-link a {flex:1 1 auto;overflow-wrap:anywhere}
+.service-reply {flex:1 0 100%;min-width:0} .service-reply textarea {width:100%;margin:.5rem 0;overflow-wrap:anywhere}
+.wait-choice {padding-top:1rem;margin-top:1rem;border-top:1px solid var(--line);text-align:center}
+.wait-choice a {display:inline-block;padding:.55rem 0}
+ /* ---------- guided setup ---------- */
+.care-fields {display:grid;gap:.8rem;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);align-items:end}
+.care-pair .check {margin:.1rem 0 .7rem}
+.care-fields label {display:grid;gap:.35rem;font-size:.9rem;margin:0;min-width:0}
+.care-fields output {color:var(--sage);padding:.5rem 0;font-weight:650;align-self:center}
+.care-extra {margin-top:1rem;padding-top:.8rem;border-top:1px solid var(--line)}
+.care-pair:has(input[name^="s"]:not(:checked)[type="checkbox"]) .care-extra {display:none}
+.care-fields output.short {color:var(--berry)}
+@media(max-width:42rem){
+  .care-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .care-fields > :first-child {grid-column:1/-1}
+}
+
 .choices { list-style: none; margin: 0 0 1.5rem; padding: 0; display: grid; gap: .75rem; }
 @media (min-width: 40rem) { .choices { grid-template-columns: 1fr 1fr; } }
 .choice { display: block; height: 100%; padding: 1rem 1.1rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); color: var(--ink); text-decoration: none; }
@@ -8338,10 +9887,116 @@ textarea[readonly] { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas,
 @media print {
   .bar, .footer, .actions { display: none; }
 }
+/* Keep every control and translated table usable at narrow widths. */
+body { overflow-wrap:anywhere; }
+body :where(article,section,div,form,fieldset,li,select,input,span,dd) { min-width:0; }
+body :where(img,svg,.btn,.brand,.actions form,summary) { max-width:100%; }
+.hero h1, .salon-head h1 { letter-spacing:-.035em; text-wrap:balance; }
+.hero { background:linear-gradient(165deg,var(--sage-soft),var(--paper) 60%); }
+.slots { grid-auto-rows:minmax(2.6rem,auto); }
+.slot { min-height:2.6rem; }
+.eyebrow { color:var(--sage); font:bold .75rem/1.4 var(--sans); text-transform:uppercase; letter-spacing:.1em; }
+.search-box { display:grid; grid-template-columns:minmax(0,1.4fr) repeat(2,minmax(0,1fr)) auto; align-items:end;
+  gap:.65rem; background:var(--surface); padding:.95rem; border:1px solid var(--line); border-radius:14px; margin:1rem 0; }
+.search-box label { display:block; font-weight:600; font-size:.88rem; margin-bottom:.3rem; }
+.search-box .muted { grid-column:1/-1; }
+.search-box input { padding-inline:.35rem; min-width:0; max-width:100%; }
+@media(max-width:40rem){.search-box {grid-template-columns:repeat(2,minmax(0,1fr))}.search-box > div:first-of-type {grid-column:1/-1}.search-box button {grid-column:1/-1}}
+.referral { border-radius:14px; background:var(--sage-soft); margin:1rem 0 1.5rem; padding:1rem; }
+summary { cursor:pointer; font-weight:600; }
+.referral p:last-child { margin-bottom:0; }
+.peer { display:grid; margin-top:.85rem; padding:.85rem 1rem; border-radius:10px;
+  text-decoration:none; background:var(--surface); color:var(--ink); border:1px solid var(--line); }
+.peer:hover, .peer:focus-visible { border-color:var(--sage); }
+.peer span:not(:first-child) { color:var(--muted); font-size:.94rem; }
+.net-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(18rem,100%),1fr)); gap:1rem; margin-bottom:1.5rem; }
+.net-card { padding:1rem; border:1px solid var(--line); border-radius:12px; }
+.kpis { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.55rem;margin-bottom:0; }
+.kpis dd { margin:0;text-align:right;font-weight:650;font-variant-numeric:tabular-nums;max-width:8rem; }
+.kpis dt { color:var(--muted); }
+.nav-toggle {display:none}
+.app .bar-inner {padding-block:.75rem; gap:.45rem;}
+.app .nav {order:3; margin:0; flex:1 0 100%;}
+.nav a {font-size:.9rem;}
+.nav ul {gap:.25rem;}
+.app .brand {max-width:63%;}
+.app .nav a[aria-current] {background:var(--berry-soft); color:var(--berry); box-shadow:none;}
+.offer { border-left-width:1px; border-radius:14px; }
+.offer:has(input:checked) { box-shadow:inset 4px 0 var(--berry); }
+.ticket dl {grid-template-columns:minmax(0,2fr) minmax(0,3fr);}
+@media(max-width:48rem){
+  .nav-toggle {display:flex;width:100%; justify-content:space-between; background:var(--paper); }
+  .nav-toggle[aria-expanded="false"]+ul {display:none;}
+  .nav ul {display:grid;grid-template-columns:1fr 1fr;margin-top:.4rem;}
+  .nav a {white-space:normal;min-height:44px;}
+  .ledger {grid-template-columns: repeat(2,minmax(0,1fr));}
+  .nowrap {white-space:normal;}
+  .menu li a {flex-wrap:wrap;}
+  .list.responsive, .list.responsive tbody {display:block;}
+  .list.responsive thead {position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden;}
+  .list.responsive tr {display:block;border:1px solid var(--line);border-radius:10px;margin-bottom:.7rem;padding:.5rem;background:var(--surface);}
+  .list.responsive td:nth-child(n) {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);width:auto;gap:.4rem;align-items:center; white-space:normal; }
+  .list.responsive td:before {content:attr(data-col);color:var(--muted);font-size:.875rem;}
+  .list.responsive td:last-child {border-bottom:0;}
+  .setup-table input {font-size:1rem;}
+  .tier-state {max-width:100%;}
+}
+@media(max-width:32rem){
+  .search-box {grid-template-columns:1fr 1fr;}
+  .search-box button {grid-column:1/-1;}
+  .site .bar-actions {flex-wrap:wrap;}
+  .app .bar-actions {max-width:35%;}
+  .app .bar-actions button {white-space:normal;padding:.3rem;}
+  .offer-when {font-size:1.15rem;}
+}
+@media(max-width:24rem){
+  .search-box {grid-template-columns:1fr;}
+}
 `;
 
 const JS = `(function () {
   'use strict';
+  document.querySelectorAll('[data-pair]').forEach(function (output) {
+    var form = output.closest('form'), i = output.dataset.pair;
+    function update() {
+      var base = Number(form.elements['s' + i + '_minutes'].value);
+      var extra = Number(form.elements['u' + i + '_minutes'].value);
+      var required = Math.ceil(base * Number(output.dataset.uplift) / 100);
+      var enabled = form.elements['s' + i + '_on'].checked && form.elements['u' + i + '_on'].checked;
+      output.classList.toggle('short', extra < required);
+      output.textContent = enabled && base > 0 && extra > 0
+        ? (base + extra) + ' min · +' + Math.floor(100 * extra / base) + '%' + (extra < required ? ' (≥ ' + required + ' min)' : '') : '—';
+    }
+    form.addEventListener('input', update);
+    update();
+  });
+  var nav = document.querySelector('.app .nav');
+  if (nav) {
+    var toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'btn nav-toggle';
+    var current = nav.querySelector('[aria-current]');
+    toggle.textContent = '☰  ' + (current ? current.textContent : nav.getAttribute('aria-label')) + '  ▾';
+    nav.querySelector('ul').id = 'app-menu';
+    toggle.setAttribute('aria-controls','app-menu');
+    toggle.setAttribute('aria-expanded','false');
+    toggle.addEventListener('click', function () {
+      toggle.setAttribute('aria-expanded', toggle.getAttribute('aria-expanded') === 'true' ? 'false' : 'true');
+    });
+    nav.prepend(toggle);
+  }
+  document.querySelectorAll('table.list').forEach(function(table) {
+    var labels = Array.from(table.querySelectorAll('thead th')).map(function(th){return th.textContent.trim();});
+    if (!labels.length) return;
+    table.querySelectorAll('tbody tr').forEach(function(row) {
+      Array.from(row.cells).forEach(function(td, i){ td.dataset.col = labels[i] || ''; });
+    });
+    table.classList.add('responsive');
+  });
+  window.addEventListener('pageshow', function(){
+    document.querySelectorAll('form[data-sending]').forEach(function(form){ delete form.dataset.sending; });
+  });
+
   document.addEventListener('submit', function(event) {
     var form = event.target;
     if (form.dataset.confirm && !window.confirm(form.dataset.confirm)) { event.preventDefault(); return; }
@@ -8405,74 +10060,40 @@ const TOUCH_ICON_PNG = 'iVBORw0KGgoAAAANSUhEUgAAALQAAAC0BAMAAADP4xsBAAAAMFBMVEUc
 return { CSS, JS, FAVICON, ROBOTS, OG_PNG, TOUCH_ICON_PNG };
 })();
 
-// src/routes/util.js
-const __m39 = (() => {
-// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-const { HttpError, htmlResponse, redirect } = __m6;
-const { epochSeconds } = __m9;
-
-function page(view, status = 200, headers = {}) {
-  return htmlResponse(view, { status, headers });
-}
-
-/** Positive integer id from a route parameter or form field, else 404. */
-function toId(value) {
-  const s = String(value ?? '');
-  if (!/^[1-9]\d{0,15}$/.test(s)) throw new HttpError(404, 'That item does not exist.');
-  const n = Number(s);
-  if (!Number.isSafeInteger(n)) throw new HttpError(404, 'That item does not exist.');
-  return n;
-}
-
-/** The logged-in salon owner, or a redirect to the login page. */
-async function requireUser(c) {
-  const user = await c.getUser();
-  if (user && c.config.requireEmailVerification && !user.email_verified_at && !user.salon.is_demo) return { response: redirect('/verify') };
-  if (user) return { user };
-  const next = c.request.method === 'GET' ? `${c.url.pathname}${c.url.search}` : '/app';
-  return { response: redirect(`/login?next=${encodeURIComponent(next)}`) };
-}
-
-function nowSec(c) {
-  return epochSeconds(c.now);
-}
-
-function flashCode(c) {
-  const v = c.url.searchParams.get('ok') || '';
-  return /^[a-z_]{1,32}$/.test(v) ? v : '';
-}
-return { page, toId, requireUser, nowSec, flashCode };
-})();
-
 // src/routes/public.js
-const __m40 = (() => {
+const __m45 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { referralFee } = __m30;
+const { calendarWindows } = __m23;
+const { denied, invitation, passGuard } = __m27;
 // Public pages: landing, a salon's request page, offers, the client's status page.
 
 const { HttpError, readForm, redirect, textResponse, jsonResponse } = __m6;
-const { FormReader, contactKind } = __m21;
+const { FormReader, contactKind } = __m24;
 const { randomToken, shortRef } = __m1;
-const { writeWithEvent } = __m22;
-const { hit, limiterKey } = __m23;
+const { writeWithEvent } = __m26;
+const { hit, limiterKey } = __m22;
 const { localNow, addDays, fmtTime, localToUtc } = __m9;
 const { CONSENT_VERSION } = __m0;
 const { isLocale, negotiate, LOCALES, htmlLang } = __m18;
 const { salonBySlug, salonById, listServices, getService, listUpgrades, listWindows, busySlots, requestByToken, parseUpgrades } = __m10;
-const { expireForSalon } = __m25;
+const { expireForSalon } = __m32;
 const { hasAccess, ensureBillingTrial } = __m2;
-const { bump, isBot } = __m26;
-const { availabilityGuard, validSlotInstant } = __m27;
-const { findQuotedOffer } = __m28;
-const { notifyNewRequest } = __m24;
+const { bump, isBot } = __m33;
+const { availabilityGuard, validSlotInstant, holdDeadline } = __m25;
+const { preferences } = __m35;
+const { inbound, alternatives, routeGuard } = __m34;
+const { findQuotedOffer, quoteOffers, termsGuard, menuTerms } = __m36;
+const { notifyNewRequest } = __m31;
 const { deliverDue } = __m3;
-const { calendar } = __m29;
+const { calendar } = __m37;
 const { computeOffers, assertOffer, DEFAULTS, selfTest, ENGINE } = __m8;
 const { SCHEMA_VERSION } = __m7;
-const { landingView } = __m36;
+const { landingView } = __m42;
 const { withLang } = __m20;
-const { salonView, offersView, waitlistView, statusView, privacyView, termsView, legalView } = __m37;
-const { CSS, JS, FAVICON, ROBOTS, OG_PNG, TOUCH_ICON_PNG } = __m38;
-const { page, toId, nowSec } = __m39;
+const { salonView, offersView, waitlistView, receiptView, statusView, privacyView, termsView, legalView } = __m43;
+const { CSS, JS, FAVICON, ROBOTS, OG_PNG, TOUCH_ICON_PNG } = __m44;
+const { page, toId, nowSec } = __m21;
 
 const STATIC_CACHE = { 'cache-control': 'public, max-age=604800, immutable' };
 
@@ -8544,18 +10165,35 @@ function deliverSoon(c) {
 }
 
 /** The engine's answer for one service right now, from live salon data. */
-async function offersFor(c, salon, service, excludeId = 0) {
+async function offersFor(c, salon, service, { exclude = null, prefs = {}, route = null, source = null } = {}) {
   await expireForSalon(c.db, salon, c.now);
   const now = localNow(salon.timezone, c.now);
   const [upgrades, windows, busy] = await Promise.all([
     listUpgrades(c.db, salon.id),
     listWindows(c.db, salon.id),
-    busySlots(c.db, salon.id, now.date, addDays(now.date, DEFAULTS.horizonDays), excludeId),
+    busySlots(c.db, salon.id, now.date, addDays(now.date, DEFAULTS.horizonDays), exclude?.id || 0),
   ]);
-  const result = computeOffers({ service, upgrades, windows, busy, now, upliftPct: salon.min_uplift_pct, leadMin: salon.lead_min });
-  if (result.offers) result.offers = result.offers.filter((slot) => validSlotInstant(slot, salon.timezone));
-  if (result.status === 'upgrade_redirect' && !result.offers.length) result.status = 'waitlist';
-  return result;
+  const pass = c.visitPass;
+  if (pass?.salon_id === salon.id && pass.service_id === service.id) {
+    busy.push({ slot_date: pass.requested_date, start_min: pass.requested_start,
+      end_min: pass.requested_start + service.duration_min, units: 50 });
+  }
+  const eligible = await calendarWindows(c, salon, windows, busy, now.date, DEFAULTS.horizonDays, exclude);
+  const result = computeOffers({
+    service, upgrades, windows: eligible, busy, now,
+    upliftPct: Math.max(salon.min_uplift_pct, source?.min_uplift_pct || 30, exclude?.channel !== 'reflow' && exclude?.uplift_pct || 30),
+    leadMin: 0, dateOnly: prefs.dateOnly, fromMin: prefs.fromMin, untilMin: prefs.untilMin,
+    acceptSlot: slot => !(exclude?.slot_date === slot.slot_date && exclude.start_min === slot.start_min) &&
+      validSlotInstant(slot, salon.timezone, +c.now + Math.max(1, salon.lead_min * 60000)),
+  });
+  return quoteOffers(result, salon, route, exclude?.revision);
+}
+
+async function searchResult(c, salon, service, params, referral) {
+  const prefs = preferences(c, salon, params);
+  const slots = await offersFor(c, salon, service, { prefs, ...referral });
+  const peers = referral.route ? [] : await alternatives(c, salon, service, prefs, offersFor);
+  return { ...slots, prefs, peers, ...referral };
 }
 
 async function home(c) {
@@ -8574,9 +10212,40 @@ async function offersPage(c) {
   const service = await loadService(c, salon, c.url.searchParams.get('service'));
   if (!service) return redirect(c.link(`/s/${salon.slug}`));
   const locked = !hasAccess(salon, c.billing, c.now);
-  const result = locked ? null : await offersFor(c, salon, service);
+  if (locked && c.url.searchParams.has('via')) throw new HttpError(409, 'Connection unavailable.');
+  const params = c.url.searchParams;
+  const referral = await inbound(c, params.get('via'), salon, service);
+  const { route } = referral;
+  c.visitPass = await invitation(c, salon, service, route);
+  if (!salon.is_demo && !c.visitPass) {
+    if (route) throw denied();
+    return page(waitlistView(c, salon, service, { locked, voluntary: true,
+      message: c.t('This public page is for the waitlist. Extra care requires a private invitation.') }));
+  }
+  const result = locked ? null : await searchResult(c, salon, service, c.url.searchParams, referral);
+  if (c.url.searchParams.get('wait') === '1' && !result?.route) {
+    return page(waitlistView(c, salon, service, { locked, result: result || {}, voluntary: true }));
+  }
   count(c, salon, !locked && result.status === 'upgrade_redirect' ? 'offers' : 'noslot');
   return page(offersView(c, salon, service, result || {}, { locked }));
+}
+
+// A browser retry must not hold a second chair. Do not return a private
+// management token on a duplicate. Old clients may omit this form field.
+function submissionId(form) {
+  const id = form.get('submission');
+  if (id !== null && !/^[a-zA-Z0-9_-]{24}$/.test(id)) throw new HttpError(400, 'Choose a valid option.');
+  return id;
+}
+
+// The random form ID can acknowledge a previous submission, never reveal its private status link.
+async function earlierReceipt(c, salon, submission, kind, service) {
+  if (!submission) return null;
+  const row = await c.db.prepare('SELECT kind, service_id, recovered_at FROM requests WHERE salon_id = ? AND submission_id = ?')
+    .bind(salon.id, submission).first();
+  if (!row) return null;
+  if ((row.kind !== kind && !(kind === 'waitlist' && row.recovered_at)) || (row.service_id !== null && String(row.service_id) !== service)) throw new HttpError(409, 'Already changed');
+  return page(receiptView(c, salon));
 }
 
 function readClient(f) {
@@ -8607,21 +10276,33 @@ async function createRequest(c) {
   formLocale(c, form, salon);
   const f = new FormReader(form, c.t);
   if (f.raw('website')) throw new HttpError(400, 'This request could not be sent. Please contact the salon directly.');
+  const submission = submissionId(form);
+  const receipt = await earlierReceipt(c, salon, submission, 'offer', f.raw('service'));
+  if (receipt) return receipt;
   const service = await loadService(c, salon, f.raw('service'));
   if (!service) return redirect(c.link(`/s/${salon.slug}`));
   const values = { name: f.raw('name'), contact: f.raw('contact'), consent: f.checkbox('consent'), offer: f.raw('offer'), note: '' };
-  if (!hasAccess(salon, c.billing, c.now)) return page(waitlistView(c, salon, service, { values, locked: true }), 409);
+  if (!hasAccess(salon, c.billing, c.now)) {
+    if (form.has('via')) throw new HttpError(409, 'Connection unavailable.');
+    return page(waitlistView(c, salon, service, { values, locked: true }), 409);
+  }
 
   const client = readClient(f);
+  const referral = await inbound(c, form.get('via'), salon, service);
+  const { route } = referral;
+  c.visitPass = await invitation(c, salon, service, route);
+  if (!salon.is_demo && !c.visitPass) throw denied();
   const key = f.raw('offer');
-  const result = await offersFor(c, salon, service);
+  const result = await searchResult(c, salon, service, form, referral);
   if (!key) f.fail('offer', c.t('Choose one of the times.'));
   if (!f.ok) return page(offersView(c, salon, service, result, { values, errors: f.errors }), 400);
 
   const offer = findQuotedOffer(result, key);
   if (!offer) {
+    const received = await earlierReceipt(c, salon, submission, 'offer', f.raw('service'));
+    if (received) return received;
     return page(
-      offersView(c, salon, service, result, { values: { ...values, offer: '' }, message: c.t('That time was just taken or has changed. Here is what is free now.') }),
+      offersView(c, salon, service, result, { values: { ...values, offer: '', consent: false }, message: c.t('That time was just taken or has changed. Here is what is free now.') }),
       409,
     );
   }
@@ -8631,13 +10312,18 @@ async function createRequest(c) {
   const token = randomToken(24);
   const stamp = c.now.toISOString();
   let ref = shortRef();
+  const permit = await passGuard(c, c.visitPass, salon, client.contact);
+  const commission = result.route?.channel === 'nexus' ? referralFee(offer.price_cents, result.route.fee_percent, salon.currency) : 0;
   const guard = availabilityGuard(salon.id, offer, c.now);
+  const terms = termsGuard(salon, service, offer);
+  const link = routeGuard(result);
+  const channel = result.route?.channel || 'reflow';
   const reserved = await writeWithEvent(
     c.db,
     salon.id,
     'request.offer',
     () => ({
-      ref,
+      ref, channel,
       service_id: service.id,
       slot: `${offer.slot_date} ${fmtTime(offer.start_min)}`,
       base_min: offer.base_min,
@@ -8653,15 +10339,16 @@ async function createRequest(c) {
       return [
         c.db
           .prepare(
-            `INSERT INTO requests (salon_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
+            `INSERT INTO requests (salon_id, submission_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
                uplift_pct, upgrades_json, standard_price_cents, price_cents, currency, slot_date, start_min, end_min, capacity,
-               client_name, client_contact, consent_at, consent_version, created_at, locale, hold_expires_at)
-             SELECT ?, ?, ?, 'offer', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE (${guard.sql}) AND EXISTS (SELECT 1 FROM services WHERE id = ? AND salon_id = ? AND active = 1 AND price_cents = ? AND duration_min = ?)`,
+               pass_digest, referral_cents, client_name, client_contact, consent_at, consent_version, created_at, locale, hold_expires_at, notice_min, channel, source_id, route_id)
+             SELECT ?, ?, ?, ?, 'offer', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+             WHERE (${permit.sql}) AND (${guard.sql}) AND (${terms.sql}) AND (${link.sql})
+             ON CONFLICT(salon_id,submission_id) DO NOTHING`,
           )
           .bind(
             salon.id,
-            token,
+            submission, token,
             ref,
             service.id,
             service.name,
@@ -8677,20 +10364,35 @@ async function createRequest(c) {
             offer.start_min,
             offer.end_min,
             offer.capacity,
+            permit.digest, commission,
             client.name,
             client.contact,
             stamp,
             CONSENT_VERSION,
             stamp,
             c.locale,
-            new Date(c.now.getTime() + salon.hold_hours * 3600000).toISOString(),
-            ...guard.params, service.id, salon.id, service.price_cents, service.duration_min,
+            holdDeadline(salon, offer, c.now), salon.cancel_notice_min,
+            channel, result.source?.id || null, result.route?.id || null,
+            ...permit.params, ...guard.params, ...terms.params, ...link.params,
           ),
+        ...permit.consume(token),
       ];
     },
     { condition: 'EXISTS (SELECT 1 FROM requests WHERE token = ?)', conditionParams: [token], at: () => c.now },
   );
-  if (reserved[0].meta.changes !== 1) return page(offersView(c, salon, service, await offersFor(c, salon, service), { values, message: c.t('That time was just taken or has changed. Here is what is free now.') }), 409);
+  if (reserved[0].meta.changes !== 1) {
+    const received = await earlierReceipt(c, salon, submission, 'offer', f.raw('service'));
+    if (received) return received;
+    const fresh = await loadSalon(c);
+    const item = await loadService(c, fresh, service.id);
+    if (!item || !hasAccess(fresh, c.billing, c.now)) throw new HttpError(409, 'Connection unavailable.');
+    const updated = await inbound(c, form.get('via'), fresh, item);
+    c.visitPass = await invitation(c, fresh, item, updated.route);
+    if (!fresh.is_demo && !c.visitPass) throw new HttpError(409, 'Already changed');
+    return page(offersView(c, fresh, item, await searchResult(c, fresh, item, form, updated), {
+      values: { ...values, offer: '', consent: false }, message: c.t('That time was just taken or has changed. Here is what is free now.'),
+    }), 409);
+  }
   count(c, salon, 'request');
   const created = await requestByToken(c.db, token);
   await notifyNewRequest({ db: c.db, mail: c.mail, now: c.now, origin: c.url.origin }, salon, created);
@@ -8701,23 +10403,37 @@ async function createRequest(c) {
 async function createWaitlist(c) {
   const salon = await loadSalon(c);
   const form = await readForm(c.request);
+  if (form.has('via')) throw new HttpError(409, 'Connection unavailable.');
   formLocale(c, form, salon);
   const f = new FormReader(form, c.t);
   if (f.raw('website')) throw new HttpError(400, 'This request could not be sent. Please contact the salon directly.');
+  const submission = submissionId(form);
+  const receipt = await earlierReceipt(c, salon, submission, 'waitlist', f.raw('service'));
+  if (receipt) return receipt;
   const service = await loadService(c, salon, f.raw('service'));
   if (!service) return redirect(c.link(`/s/${salon.slug}`));
   const client = readClient(f);
+  // The waitlist is a preference, not a price lock. A changed menu still
+  // needs a new decision before the salon receives the contact details.
+  if (form.has('menu') && form.get('menu') !== menuTerms(salon, service)) {
+    return page(waitlistView(c, salon, service, {
+      message: c.t('The service has changed. Review it before joining the waitlist.'), voluntary: true,
+    }), 409);
+  }
   const note = f.multiline('note', { label: 'Your note', max: 300 });
   if (!f.ok) {
     const values = { name: f.raw('name'), contact: f.raw('contact'), consent: f.checkbox('consent'), note: f.raw('note') };
-    return page(waitlistView(c, salon, service, { values, errors: f.errors, locked: !hasAccess(salon, c.billing, c.now) }), 400);
+    return page(waitlistView(c, salon, service, { values, errors: f.errors, voluntary: true, locked: !hasAccess(salon, c.billing, c.now) }), 400);
   }
   await guardSubmission(c, salon);
 
   const token = randomToken(24);
   const stamp = c.now.toISOString();
   let ref = shortRef();
-  await writeWithEvent(
+  const terms = termsGuard(salon, service, { upgrades: [] });
+  const waitPass = await invitation(c, salon, service);
+  const permit = await passGuard(c, waitPass, salon, client.contact);
+  const [stored] = await writeWithEvent(
     c.db,
     salon.id,
     'request.waitlist',
@@ -8727,14 +10443,16 @@ async function createWaitlist(c) {
       return [
         c.db
           .prepare(
-            `INSERT INTO requests (salon_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
+            `INSERT INTO requests (salon_id, submission_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min,
                uplift_pct, upgrades_json, standard_price_cents, price_cents, currency,
-               client_name, client_contact, note, consent_at, consent_version, created_at, locale)
-             VALUES (?, ?, ?, 'waitlist', 'pending', ?, ?, ?, 0, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               client_name, client_contact, note, consent_at, consent_version, created_at, locale, pass_digest)
+             SELECT ?, ?, ?, ?, 'waitlist', 'pending', ?, ?, ?, 0, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+             WHERE (${permit.sql}) AND (${terms.sql})
+             ON CONFLICT(salon_id,submission_id) DO NOTHING`,
           )
           .bind(
             salon.id,
-            token,
+            submission, token,
             ref,
             service.id,
             service.name,
@@ -8750,12 +10468,19 @@ async function createWaitlist(c) {
             stamp,
             CONSENT_VERSION,
             stamp,
-            c.locale,
+            c.locale, permit.digest,
+            ...permit.params, ...terms.params,
           ),
+        ...permit.consume(token),
       ];
     },
-    { at: () => c.now },
+    { condition: 'EXISTS (SELECT 1 FROM requests WHERE token = ?)', conditionParams: [token], at: () => c.now },
   );
+  if (!stored.meta.changes) {
+    const received = await earlierReceipt(c, salon, submission, 'waitlist', f.raw('service'));
+    if (received) return received;
+    throw new HttpError(409, 'Already changed');
+  }
   count(c, salon, 'waitlist');
   const created = await requestByToken(c.db, token);
   await notifyNewRequest({ db: c.db, mail: c.mail, now: c.now, origin: c.url.origin }, salon, created);
@@ -8866,18 +10591,18 @@ return { deliverSoon, offersFor, registerPublic };
 })();
 
 // src/account-tokens.js
-const __m41 = (() => {
+const __m46 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 const { randomToken, sha256Hex } = __m1;
 const { epochSeconds } = __m9;
-const { notifyAccountToken } = __m24;
+const { notifyAccountToken } = __m31;
 
 async function issueAccountToken(c, user, kind) {
   const token = randomToken(32);
   await c.db.batch([
     c.db.prepare('DELETE FROM account_tokens WHERE kind = ? AND salon_id = ? AND email = ?').bind(kind, user.salon_id, user.email),
     c.db.prepare('INSERT INTO account_tokens (token_hash, kind, salon_id, user_id, email, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(await sha256Hex(token),kind,user.salon_id,user.id || null,user.email,epochSeconds(c.now)+86400),
+      .bind(await sha256Hex(token), kind, user.salon_id, user.id || null, user.email, epochSeconds(c.now) + 86400),
   ]);
   const url = `${c.url.origin}/${kind === 'invite' ? 'join' : 'verify'}/${token}`;
   await notifyAccountToken({ db: c.db, mail: c.mail, now: c.now, productName: c.config.productName }, user, url, kind);
@@ -8887,17 +10612,17 @@ async function issueAccountToken(c, user, kind) {
 async function accountToken(c, kind) {
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(c.params.token || '')) return null;
   return c.db.prepare('SELECT * FROM account_tokens WHERE token_hash = ? AND kind = ? AND used_at IS NULL AND expires_at > ?')
-    .bind(await sha256Hex(c.params.token),kind,epochSeconds(c.now)).first();
+    .bind(await sha256Hex(c.params.token), kind, epochSeconds(c.now)).first();
 }
 return { issueAccountToken, accountToken };
 })();
 
 // src/views/auth.js
-const __m42 = (() => {
+const __m47 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 const { html } = __m19;
 const { sitePage, errorFor, invalid, formErrors, notice, selected, langField, rich } = __m20;
-const { CURRENCIES } = __m34;
+const { CURRENCIES } = __m40;
 const { timeZones } = __m9;
 const { RESET_LINK_HOURS } = __m0;
 
@@ -9048,24 +10773,24 @@ return { signupView, loginView, forgotView, resetView };
 })();
 
 // src/routes/auth.js
-const __m43 = (() => {
+const __m48 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Sign-up, log-in, log-out and password reset.
 
 const { HttpError, readForm, redirect, safeNext } = __m6;
-const { FormReader, slugify } = __m21;
-const { CURRENCIES } = __m34;
+const { FormReader, slugify } = __m24;
+const { CURRENCIES } = __m40;
 const { isValidTimeZone } = __m9;
 const { isLocale, tk } = __m18;
-const { appendEvent } = __m22;
-const { hit, check, clear, limiterKey } = __m23;
+const { appendEvent } = __m26;
+const { hit, check, clear, limiterKey } = __m22;
 const { createPasswordRecord, authenticate, startSession, endSession, endAllSessions, findResetToken, createResetToken } = __m11;
-const { issueAccountToken } = __m41;
+const { issueAccountToken } = __m46;
 const { initialBilling } = __m2;
-const { notifyPasswordReset } = __m24;
-const { signupView, loginView, forgotView, resetView } = __m42;
-const { deliverSoon } = __m40;
-const { page, nowSec } = __m39;
+const { notifyPasswordReset } = __m31;
+const { signupView, loginView, forgotView, resetView } = __m47;
+const { deliverSoon } = __m45;
+const { page, nowSec } = __m21;
 const { randomToken } = __m1;
 
 function formLocale(c, form) {
@@ -9282,7 +11007,7 @@ return { freeSlug, registerAuth };
 })();
 
 // src/qr.js
-const __m44 = (() => {
+const __m49 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // QR Code generator for the salon's poster: byte mode, error correction level M,
 // versions 1–10 (up to 213 bytes, far more than any page address needs).
@@ -9608,7 +11333,7 @@ return { qrMatrix, qrSvg };
 })();
 
 // src/csv.js
-const __m45 = (() => {
+const __m50 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // CSV export that spreadsheet programs open safely: values that start with
 // =, +, - or @ are prefixed so they can never run as formulas.
@@ -9627,7 +11352,7 @@ return { toCsv };
 })();
 
 // src/templates.js
-const __m46 = (() => {
+const __m51 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Starting points for common salon types. Names are English source strings,
 // saved in the owner's language when a template is applied. Prices are always
@@ -9635,6 +11360,7 @@ const __m46 = (() => {
 
 const { tk } = __m18;
 
+// Service and upgrade at the same index form one editable pair.
 const TEMPLATES = [
   {
     id: 'hair',
@@ -9647,9 +11373,9 @@ const TEMPLATES = [
     ],
     upgrades: [
       [tk('Deep conditioning treatment'), 15],
-      [tk('Scalp massage'), 10],
-      [tk('Gloss treatment'), 20],
       [tk('Extended styling'), 15],
+      [tk('Hair mask & extended styling'), 30],
+      [tk('Repair treatment & extended styling'), 40],
     ],
     demoPrices: [4000, 3500, 8500, 14000],
   },
@@ -9663,10 +11389,10 @@ const TEMPLATES = [
       [tk('Hot towel shave'), 30],
     ],
     upgrades: [
-      [tk('Hot towel treatment'), 10],
-      [tk('Beard oil treatment'), 5],
       [tk('Scalp massage'), 10],
-      [tk('Face mask'), 15],
+      [tk('Hot towel treatment'), 10],
+      [tk('Hot towel treatment & beard oil'), 15],
+      [tk('Aftershave care'), 10],
     ],
     demoPrices: [2500, 1500, 3500, 3000],
   },
@@ -9680,10 +11406,10 @@ const TEMPLATES = [
       [tk('Gel pedicure'), 60],
     ],
     upgrades: [
-      [tk('Hand massage'), 10],
       [tk('Paraffin treatment'), 15],
-      [tk('Cuticle care'), 10],
-      [tk('Nail art accent'), 10],
+      [tk('Hand massage'), 15],
+      [tk('Foot massage'), 15],
+      [tk('Foot mask & massage'), 20],
     ],
     demoPrices: [3500, 2500, 4000, 5000],
   },
@@ -9697,10 +11423,10 @@ const TEMPLATES = [
       [tk('Waxing'), 30],
     ],
     upgrades: [
-      [tk('Face mask'), 15],
-      [tk('Hand massage'), 10],
-      [tk('Eye treatment'), 10],
+      [tk('Eye treatment'), 15],
       [tk('Extended massage'), 15],
+      [tk('Brow styling'), 10],
+      [tk('Soothing aftercare'), 10],
     ],
     demoPrices: [6000, 6500, 3000, 3500],
   },
@@ -9714,32 +11440,37 @@ return { TEMPLATES, templateById, DEFAULT_HOURS };
 })();
 
 // src/views/catalog.js
-const __m47 = (() => {
+const __m52 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Services, upgrades and the guided setup.
 
 const { html, raw } = __m19;
 const { appPage, errorFor, invalid, formErrors, selected, checked } = __m20;
-const { flash } = __m33;
-const { centsToInput } = __m34;
-const { selectBundle, requiredAddedMin, MIN_UPLIFT_PCT } = __m8;
-const { TEMPLATES, DEFAULT_HOURS } = __m46;
+const { flash } = __m39;
+const { centsToInput } = __m40;
+const { serviceFit, requiredAddedMin } = __m8;
+const { TEMPLATES, DEFAULT_HOURS } = __m51;
 
 /* -------------------------------- services -------------------------------- */
 
-function readiness(c, service, upgrades, salon) {
+function readiness(c, service, upgrades, windows, salon) {
   const t = c.t;
   if (!service.active) return html`<span class="readiness muted">${t('Hidden from clients.')}</span>`;
-  const bundle = selectBundle(service, upgrades, salon.min_uplift_pct);
+  const { bundle, fits, total } = serviceFit(service, upgrades, windows, salon.min_uplift_pct);
   if (!bundle) {
     const need = requiredAddedMin(service.duration_min, salon.min_uplift_pct);
     return html`<span class="readiness bad">${t('Not offered yet: needs upgrades worth at least {n} extra minutes.', { n: need })} <a href="/app/upgrades">${t('Add upgrades')}</a></span>`;
   }
-  return html`<span class="readiness ok">${t('Offered as {what}: {total} instead of {base}.', {
+  const rate = min => t.money(Math.round(service.price_cents * 60 / min), salon.currency);
+  const terms = {
     what: [service.name, ...bundle.items.map((u) => u.name)].join(' + '),
-    total: t.duration(service.duration_min + bundle.added_min),
+    total: t.duration(total),
     base: t.duration(service.duration_min),
-  })}</span>`;
+  };
+  return html`<span class="readiness ${fits ? 'ok' : 'bad'}">${fits
+    ? t('Offered as {what}: {total} instead of {base}.', terms)
+    : html`${terms.what} · ${terms.total} · <a href="/app/hours">${t('No matching window of {total}.', terms)}</a>`}</span>
+    <p class="small muted">${t('Listed value per hour')} · ${rate(service.duration_min)} → ${rate(total)}</p>`;
 }
 
 function serviceFields(c, prefix, v, errors, currency) {
@@ -9763,7 +11494,7 @@ function serviceFields(c, prefix, v, errors, currency) {
   </div>`;
 }
 
-function servicesView(c, { services, upgrades, values = {}, errors = {}, editId = null, flashCode = '', banners = [] }) {
+function servicesView(c, { services, upgrades, windows, values = {}, errors = {}, editId = null, flashCode = '', banners = [] }) {
   const t = c.t;
   const salon = c.user.salon;
   const body = html`
@@ -9794,7 +11525,7 @@ ${
         <span class="item-title">${s.name}</span>
         <span class="num">${t.duration(s.duration_min)}, ${t.money(s.price_cents, salon.currency)}</span>
       </div>
-      ${readiness(c, s, upgrades, salon)}
+      ${readiness(c, s, upgrades, windows, salon)}
       <details${editing ? raw(' open') : ''}>
         <summary>${t('Edit')}</summary>
         ${editing ? formErrors(c, errors) : ''}
@@ -9835,12 +11566,14 @@ function upgradeFields(c, prefix, v, errors, services) {
     <div class="field">
       <label for="${prefix}service">${t('Can be added to')}</label>
       <select id="${prefix}service" name="service"${invalid(errors, 'service')}>
-        <option value="all"${selected(!v.service || v.service === 'all')}>${t('All services')}</option>
+        <option value=""${selected(!v.service)}>${t('Choose a service from the list.')}</option>
+        <option value="all"${selected(v.service === 'all')}>${t('All services')}</option>
         ${services.map((s) => html`<option value="${s.id}"${selected(String(v.service) === String(s.id))}>${s.name}</option>`)}
       </select>
       ${errorFor(errors, 'service')}
     </div>
-  </div>`;
+  </div><label class="check"><input type="checkbox" name="stackable" value="on"${checked(v.stackable)}>
+    <span>${t('Can be combined with other checked upgrades.')}</span></label>`;
 }
 
 function upgradesView(c, { upgrades, services, values = {}, errors = {}, editId = null, flashCode = '', banners = [] }) {
@@ -9848,7 +11581,7 @@ function upgradesView(c, { upgrades, services, values = {}, errors = {}, editId 
   const body = html`
 <div class="page-head"><div>
   <h1>${t('Upgrades')}</h1>
-  <p class="muted">${t('Extra care you can give when a chair is free: a scalp massage, a treatment, a longer finish. Each offer combines the fewest upgrades needed to add at least {pct}% more time.', { pct: MIN_UPLIFT_PCT })}</p>
+  <p class="muted">${t('Choose care that adds at least {pct}% to the service. Only combine treatments that can be delivered together.', { pct: c.user.salon.min_uplift_pct })}</p>
 </div></div>
 ${flash(c, flashCode)}
 <section class="panel" aria-labelledby="add-upgrade-h">
@@ -9864,13 +11597,14 @@ ${
   upgrades.length
     ? html`<ul class="items">${upgrades.map((u) => {
         const editing = editId === u.id;
-        const v = editing ? values : { name: u.name, minutes: u.added_min, service: u.service_id ?? 'all' };
+        const v = editing ? values : { name: u.name, minutes: u.added_min, service: u.needs_review ? '' : u.service_id ?? 'all', stackable: u.stackable };
         return html`<li class="item${u.active ? '' : ' is-off'}" id="upgrade-${u.id}">
       <div class="item-head">
         <span class="item-title">${u.name}</span>
         <span class="num">+${t('{m} min', { m: u.added_min })}</span>
       </div>
-      <span class="muted">${u.service_id ? t('Only with {service}', { service: u.service_name || t('a removed service') }) : t('With any service')}${u.active ? '' : html`, ${t('switched off')}`}</span>
+      <span class="muted">${u.needs_review ? t('Review required. Edit and save the service before use.') : u.service_id ? t('Only with {service}', { service: u.service_name || t('a removed service') }) : t('With any service')}${u.active ? '' : html`, ${t('switched off')}`}
+        ${u.stackable ? t('Can be combined with other checked upgrades.') : ''}</span>
       <details${editing ? raw(' open') : ''}>
         <summary>${t('Edit')}</summary>
         ${editing ? formErrors(c, errors) : ''}
@@ -9879,7 +11613,7 @@ ${
           ${upgradeFields(c, `u${u.id}-`, v, editing ? errors : {}, services)}
           <div class="actions"><button class="btn btn-primary" type="submit">${t('Save changes')}</button></div>
         </form>
-        <form method="post" action="/app/upgrades/${u.id}" class="actions">
+        <form method="post" action="/app/upgrades/${u.id}" class="actions"${u.needs_review && !u.active ? raw(' hidden') : ''}>
           <input type="hidden" name="action" value="${u.active ? 'hide' : 'show'}">
           <button class="btn btn-outline btn-small" type="submit">${u.active ? t('Switch off') : t('Switch on')}</button>
         </form>
@@ -9931,38 +11665,34 @@ function setupFormView(c, { template, values = null, errors = {}, banners = [] }
 ${formErrors(c, errors)}
 <form method="post" action="/app/setup" novalidate class="setup">
   <input type="hidden" name="template" value="${template.id}">
-  <section class="panel">
-    <h2>${t('Services')}</h2>
-    ${errorFor(errors, 'services')}
-    <section class="table-wrap" tabindex="0" aria-label="${t('Services')}"><table class="list setup-table">
-      <thead><tr><th scope="col">${t('Offer')}</th><th scope="col">${t('Name')}</th><th scope="col">${t('Minutes')}</th><th scope="col">${t('Price ({currency})', { currency: salon.currency })}</th></tr></thead>
-      <tbody>${v.services.map(
-        (s, i) => html`<tr>
-        <td><input type="checkbox" name="s${i}_on" value="on" aria-label="${t('Offer')}"${checked(s.on)}></td>
-        <td><input type="text" name="s${i}_name" maxlength="80" value="${s.name}" aria-label="${t('Name')}"${invalid(errors, `s${i}`)}></td>
-        <td><input type="number" name="s${i}_minutes" min="5" max="600" step="5" inputmode="numeric" value="${s.minutes}" aria-label="${t('Minutes')}"></td>
-        <td><input type="text" name="s${i}_price" inputmode="decimal" maxlength="12" value="${s.price}" aria-label="${t('Price ({currency})', { currency: salon.currency })}"${invalid(errors, `s${i}`)}>${errorFor(errors, `s${i}`)}</td>
-      </tr>`,
-      )}</tbody>
-    </table></section>
-  </section>
-  <section class="panel">
-    <h2>${t('Upgrades')}</h2>
-    <p class="muted small">${t('Extra care added to an offer so that it lasts at least {pct}% longer.', { pct: MIN_UPLIFT_PCT })}</p>
-    <section class="table-wrap" tabindex="0" aria-label="${t('Upgrades')}"><table class="list setup-table">
-      <thead><tr><th scope="col">${t('Offer')}</th><th scope="col">${t('Name')}</th><th scope="col">${t('Extra minutes')}</th></tr></thead>
-      <tbody>${v.upgrades.map(
-        (u, i) => html`<tr>
-        <td><input type="checkbox" name="u${i}_on" value="on" aria-label="${t('Offer')}"${checked(u.on)}></td>
-        <td><input type="text" name="u${i}_name" maxlength="80" value="${u.name}" aria-label="${t('Name')}"${invalid(errors, `u${i}`)}>${errorFor(errors, `u${i}`)}</td>
-        <td><input type="number" name="u${i}_minutes" min="5" max="240" step="5" inputmode="numeric" value="${u.minutes}" aria-label="${t('Extra minutes')}"></td>
-      </tr>`,
-      )}</tbody>
-    </table></section>
-  </section>
+  <input type="hidden" name="pairs" value="1">
+  ${errorFor(errors, 'services')}
+  <p class="small muted">${t('Each upgrade belongs only to the service above it. Untick a service to skip both.')}</p>
+  ${v.services.map((s, i) => {
+    const u = v.upgrades[i];
+    return html`<section class="panel care-pair">
+      <label class="check"><input type="checkbox" name="s${i}_on" value="on"${checked(s.on)}>
+        <strong>${t('Service')} ${i + 1}</strong></label>
+      <div class="care-fields">
+        <label>${t('Name')}<input type="text" name="s${i}_name" maxlength="80" value="${s.name}"${invalid(errors, `s${i}`)}></label>
+        <label>${t('Minutes')}<input type="number" name="s${i}_minutes" min="5" max="600" inputmode="numeric" value="${s.minutes}"></label>
+        <label>${t('Price ({currency})', { currency: salon.currency })}<input type="text" name="s${i}_price" inputmode="decimal" maxlength="12" value="${s.price}"${invalid(errors, `s${i}`)}></label>
+      </div>
+      ${errorFor(errors, `s${i}`)}
+      <div class="care-extra"><label class="check"><input type="checkbox" name="u${i}_on" value="on"${checked(u.on)}>
+        <strong>${t('Included')}</strong></label>
+        <div class="care-fields">
+          <label>${t('Name')}<input type="text" name="u${i}_name" maxlength="80" value="${u.name}"${invalid(errors, `u${i}`)}></label>
+          <label>${t('Extra minutes')}<input type="number" name="u${i}_minutes" min="5" max="240" inputmode="numeric" value="${u.minutes}"></label>
+          <output class="num" aria-live="polite" data-uplift="${salon.min_uplift_pct}" data-pair="${i}"></output>
+        </div>
+        ${errorFor(errors, `u${i}`)}
+      </div>
+    </section>`;
+  })}
   <section class="panel">
     <h2>${t('Quiet hours')}</h2>
-    <p class="muted small">${t('When do you usually have a free chair? You can add more times later.')}</p>
+    <p class="muted small">${t('Count only staffed places with the right equipment. Overlapping windows share capacity.')}</p>
     <fieldset class="days">
       <legend>${t('Days')}</legend>
       ${[1, 2, 3, 4, 5, 6, 7].map((d) => html`<label><input type="checkbox" name="day" value="${d}"${checked(v.days.includes(String(d)))}> ${t.weekday(d)}</label>`)}
@@ -9982,13 +11712,13 @@ return { servicesView, upgradesView, setupChooserView, setupFormView };
 })();
 
 // src/views/hours.js
-const __m48 = (() => {
+const __m53 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Quiet hours: a weekly picture and the list behind it.
 
 const { html, raw } = __m19;
-const { appPage, errorFor, invalid, formErrors, checked } = __m20;
-const { flash } = __m33;
+const { appPage, errorFor, invalid, formErrors, checked, selected } = __m20;
+const { flash } = __m39;
 
 function escapeText(s) {
   return String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
@@ -10025,13 +11755,13 @@ function weekChart(c, windows) {
   return raw(`<svg class="week" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeText(t('Weekly view of your quiet hours'))}">${parts.join('')}</svg>`);
 }
 
-function hoursView(c, { windows, values = {}, errors = {}, flashCode = '', banners = [] }) {
+function hoursView(c, { windows, services, values = {}, errors = {}, flashCode = '', banners = [] }) {
   const t = c.t;
   const days = values.days || [];
   const body = html`
 <div class="page-head"><div>
   <h1>${t('Quiet hours')}</h1>
-  <p class="muted">${t('The times you usually have free chairs. Offers are placed only inside these hours, and never more at once than the chairs you list.')}</p>
+  <p class="muted">${t('Count only staffed places with the right equipment. Overlapping windows share capacity.')}</p>
 </div></div>
 ${flash(c, flashCode)}
 ${weekChart(c, windows)}
@@ -10039,6 +11769,11 @@ ${weekChart(c, windows)}
   <h2 id="add-hours-h">${t('Add quiet hours')}</h2>
   ${formErrors(c, errors)}
   <form method="post" action="/app/hours" novalidate>
+    <div class="field"><label for="service">${t('Service')}</label>
+      <select id="service" name="service"><option value="all">${t('All services')}</option>
+        ${services.map(s => html`<option value="${s.id}"${selected(String(s.id) === values.service)}>${s.name}</option>`)}
+      </select>${errorFor(errors, 'service')}
+    </div>
     <fieldset class="days">
       <legend>${t('Days')}</legend>
       ${[1, 2, 3, 4, 5, 6, 7].map((d) => html`<label><input type="checkbox" name="day" value="${d}"${checked(days.includes(String(d)))}> ${t.weekday(d)}</label>`)}
@@ -10071,7 +11806,8 @@ ${
   <thead><tr><th scope="col">${t('Day')}</th><th scope="col">${t('Hours')}</th><th scope="col">${t('Chairs')}</th><th scope="col"><span class="visually-hidden">${t('Remove')}</span></th></tr></thead>
   <tbody>${windows.map(
     (w) => html`<tr>
-    <td><span class="day-long">${t.weekday(w.weekday)}</span><span class="day-short">${t.weekdayShort(w.weekday)}</span></td>
+    <td><span class="day-long">${t.weekday(w.weekday)}</span><span class="day-short">${t.weekdayShort(w.weekday)}</span><br>
+      <span class="small muted">${w.service_id ? services.find(s => s.id === w.service_id)?.name : t('All services')}</span></td>
     <td class="num nowrap">${t.timeRange(w.start_min, w.end_min)}</td>
     <td class="num">${w.capacity}</td>
     <td><form method="post" action="/app/hours/${w.id}/delete"><button class="btn btn-link btn-small" type="submit">${t('Remove')}</button></form></td>
@@ -10086,7 +11822,7 @@ return { hoursView };
 })();
 
 // src/views/share.js
-const __m49 = (() => {
+const __m54 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Everything a salon needs to get its link in front of clients.
 
@@ -10097,11 +11833,11 @@ const { translator, LOCALE_NAMES } = __m18;
 function shareTexts(salon, url) {
   const ts = translator(salon.locale);
   return [
-    [ts('Booking page, “fully booked” message'), ts('Fully booked at the time you wanted? Get a longer, upgraded appointment at the same price: {url}', { url })],
-    [ts('Instagram or Facebook bio'), ts('Fully booked? Upgraded appointments, same price: {url}', { url })],
+    [ts('Booking page, “fully booked” message'), ts('Check our services or join the waitlist. {url}', { url })],
+    [ts('Instagram or Facebook bio'), ts('Check our services or join the waitlist. {url}', { url })],
     [
       ts('Auto-reply for messages'),
-      ts('Thanks for your message! If we’re fully booked when you’d like to come, {salon} can offer you a calmer time with extra care included, at the same price. Pick one here: {url}', {
+      ts('Join the waitlist at {salon}. {url}', {
         salon: salon.name,
         url,
       }),
@@ -10111,21 +11847,38 @@ function shareTexts(salon, url) {
 
 function websiteButton(salon, url) {
   const ts = translator(salon.locale);
-  const label = ts('Fully booked? See upgraded times');
+  const label = ts('Join the waitlist');
   const safe = (s) => s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
   return `<a href="${safe(url)}" style="display:inline-block;padding:12px 20px;border-radius:8px;background:#8c2c4b;color:#ffffff;font:600 16px/1.2 system-ui,sans-serif;text-decoration:none">${safe(label)}</a>`;
 }
 
-function shareView(c, { publicUrl, banners = [] }) {
+function shareView(c, { publicUrl, services, banners = [] }) {
   const t = c.t;
   const salon = c.user.salon;
   const texts = shareTexts(salon, publicUrl);
+  const ts = translator(salon.locale);
   const body = html`
 <div class="page-head"><div>
   <h1>${t('Share your link')}</h1>
-  <p class="muted">${t('Put your link wherever clients find you fully booked. Texts below are in the language of your request page: {language}.', { language: LOCALE_NAMES[salon.locale] })}</p>
+  <p class="muted">${t('Public waitlist · {language}', { language: LOCALE_NAMES[salon.locale] })}</p>
 </div></div>
 
+<p><a class="btn btn-primary" href="/app/recovery">${t('Create private link')}</a></p>
+${services.length ? html`<section class="panel share" aria-labelledby="service-links">
+  <h2 id="service-links">${t('Services')}</h2>
+  <p class="small muted">${t('This public page is for the waitlist. Extra care requires a private invitation.')}</p>
+  ${services.map(s => html`<div class="share-link">
+    <a href="${publicUrl}/offers?service=${s.id}">${s.name} · ${t.money(s.price_cents, salon.currency)}</a>
+    <code id="link-${s.id}" class="visually-hidden">${publicUrl}/offers?service=${s.id}</code>
+    <button class="btn btn-outline btn-small" type="button" data-copy="#link-${s.id}">${t('Copy link')}</button>
+    <details class="service-reply"><summary>${t('Texts to copy')}</summary>
+      <textarea readonly rows="4" id="reply-${s.id}" aria-label="${s.name}">${ts('Join the waitlist for {service} at {salon} · {price}. {url}', {
+        salon: salon.name, service: s.name, price: ts.money(s.price_cents, salon.currency), url: `${publicUrl}/offers?service=${s.id}`,
+      })}</textarea>
+      <button class="btn btn-outline btn-small" type="button" data-copy="#reply-${s.id}">${t('Copy text')}</button>
+    </details>
+  </div>`)}
+</section>` : ''}
 <section class="panel share" aria-labelledby="link-h">
   <h2 id="link-h">${t('Your link')}</h2>
   <div class="share-link">
@@ -10178,7 +11931,7 @@ function posterView(c, { publicUrl }) {
   const body = html`<main id="main" class="poster">
   <p class="poster-salon">${salon.name}</p>
   <h1 class="poster-title">${ts('Fully booked?')}</h1>
-  <p class="poster-lead">${ts('Scan for a longer, upgraded appointment in a calmer hour, at the same price.')}</p>
+  <p class="poster-lead">${ts('This public page is for the waitlist. Extra care requires a private invitation.')}</p>
   <img class="poster-qr" src="/app/qr.svg" alt="${ts('QR code that opens your request page')}">
   <p class="poster-url">${shortUrl}</p>
   <p class="poster-foot">${ts('Requests by {product}', { product: c.config.productName })}</p>
@@ -10190,66 +11943,42 @@ return { shareTexts, websiteButton, shareView, posterView };
 })();
 
 // src/routes/app.js
-const __m50 = (() => {
+const __m55 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { reserveCalendar, reconcileCalendar } = __m23;
 // The salon's dashboard: requests, services, upgrades, quiet hours, sharing,
 // settings and plan. Every query is scoped by the logged-in salon's id.
 
-const { availabilityGuard } = __m27;
-const { hit } = __m23;
+const { availabilityGuard } = __m25;
+const { hit } = __m22;
 const { html } = __m19;
 const { HttpError, readForm, redirect, serializeCookie } = __m6;
-const { FormReader, isValidSlug } = __m21;
-const { parseMoney, CURRENCIES } = __m34;
+const { FormReader, isValidSlug } = __m24;
+const { parseMoney, CURRENCIES } = __m40;
 const { localNow, isoWeekday, isValidTimeZone, parseTime, fmtTime, addDays } = __m9;
 const { randomToken, verifyPassword } = __m1;
-const { writeWithEvent, appendEvent, verifyChain } = __m22;
+const { writeWithEvent, appendEvent, verifyChain } = __m26;
 const { createPasswordRecord, replacePassword, startSession, endAllSessions, cookieName } = __m11;
 const { LOCALES, isLocale } = __m18;
-const { selectBundle, MIN_UPLIFT_PCT } = __m8;
-const { hasAccess, initialBilling, checkoutLink } = __m2;
-const { funnel, bump } = __m26;
-const { notifyDecision } = __m24;
-const { qrSvg } = __m44;
-const { toCsv } = __m45;
-const { templateById } = __m46;
+const { serviceFit, MIN_UPLIFT_PCT } = __m8;
+const { hasAccess, checkoutLink } = __m2;
+const { funnel, bump } = __m33;
+const { notifyDecision } = __m31;
+const { qrSvg } = __m49;
+const { toCsv } = __m50;
+const { templateById } = __m51;
 const { listServices, getService, listUpgrades, listWindows, setupCounts, metrics, requestsWhere, requestById, parseUpgrades } = __m10;
-const { expireForSalon, erasePersonalData } = __m25;
+const { expireForSalon, erasePersonalData } = __m32;
 const { notice, rich } = __m20;
-const { dashboardView } = __m33;
-const { servicesView, upgradesView, setupChooserView, setupFormView } = __m47;
-const { hoursView } = __m48;
-const { shareView, posterView } = __m49;
-const { settingsView, planView, auditView, billingLine, NOTICE_MINUTES } = __m35;
-const { deliverSoon } = __m40;
-const { page, toId, requireUser, flashCode, nowSec } = __m39;
+const { dashboardView } = __m39;
+const { servicesView, upgradesView, setupChooserView, setupFormView } = __m52;
+const { hoursView } = __m53;
+const { shareView, posterView } = __m54;
+const { settingsView, planView, auditView, billingLine, NOTICE_MINUTES } = __m41;
+const { deliverSoon } = __m45;
+const { page, toId, protectedRoute, flashCode, nowSec } = __m21;
 
 const LIMIT = { services: 50, upgrades: 50, windows: 70 };
-
-async function ensureTrial(c) {
-  const s = c.user.salon;
-  if (!c.billing.enabled || s.is_demo || s.billing_status !== 'beta') return;
-  const bill = initialBilling(c.billing, c.now);
-  await c.db
-    .prepare("UPDATE salons SET billing_status = ?, trial_ends_at = ? WHERE id = ? AND billing_status = 'beta'")
-    .bind(bill.status, bill.trialEndsAt, s.id)
-    .run();
-  s.billing_status = bill.status;
-  s.trial_ends_at = bill.trialEndsAt;
-}
-
-/** Wraps a handler so it only runs for a logged-in salon owner, in the owner's language. */
-function authed(handler) {
-  return async (c) => {
-    const { user, response } = await requireUser(c);
-    if (response) return response;
-    c.user = user;
-    if (user.role === 'staff' && !/^\/app(?:$|\/requests\/)/.test(c.url.pathname)) throw new HttpError(403, 'Only the owner can change these settings.');
-    c.useLocale(user.locale);
-    await ensureTrial(c);
-    return handler(c, user.salon);
-  };
-}
 
 function banners(c) {
   const t = c.t;
@@ -10286,25 +12015,28 @@ async function dashboard(c, salon) {
   await expireForSalon(c.db, salon, c.now);
   await erasePersonalData(c.db, c.now, salon.id);
   const today = localNow(salon.timezone, c.now).date;
-  const [counts, m, pending, waitlist, upcoming, recent, services, upgrades, f] = await Promise.all([
+  const [counts, m, pending, waitlist, upcoming, recent, services, upgrades, windows, f] = await Promise.all([
     setupCounts(c.db, salon.id),
     metrics(c.db, salon.id),
     requestsWhere(c.db, salon.id, "kind = 'offer' AND status = 'pending'", [], { order: 'slot_date, start_min, id' }),
     requestsWhere(c.db, salon.id, "kind = 'waitlist' AND status = 'pending'", [], { order: 'created_at, id' }),
-    requestsWhere(c.db, salon.id, "kind = 'offer' AND status = 'confirmed' AND slot_date >= ?", [today], { order: 'slot_date, start_min, id', limit: 50 }),
-    requestsWhere(c.db, salon.id, "status <> 'pending' AND NOT (kind = 'offer' AND status = 'confirmed' AND slot_date >= ?)", [today], {
+    requestsWhere(c.db, salon.id, "kind = 'offer' AND status = 'confirmed' AND outcome IS NULL AND slot_date >= ?", [today], { order: 'slot_date, start_min, id', limit: 50 }),
+    requestsWhere(c.db, salon.id, "status <> 'pending' AND NOT (kind = 'offer' AND status = 'confirmed' AND outcome IS NULL AND slot_date >= ?)", [today], {
       order: 'COALESCE(decided_at, created_at) DESC, id DESC',
       limit: 10,
     }),
     listServices(c.db, salon.id, { activeOnly: true }),
     listUpgrades(c.db, salon.id),
+    listWindows(c.db, salon.id),
     funnel(c.db, salon.id, addDays(today, -29)),
   ]);
-  const readyServices = services.filter((s) => selectBundle(s, upgrades, salon.min_uplift_pct)).length;
+  const fit = services.map(s => serviceFit(s, upgrades, windows, salon.min_uplift_pct));
+  const readyServices = fit.filter(row => row.bundle).length;
+  const bookable = fit.filter(row => row.fits).length;
   return page(
     dashboardView(c, {
       flash: flashCode(c),
-      setup: { ...counts, readyServices },
+      setup: { ...counts, readyServices, bookable, review: upgrades.some(u => u.active && u.needs_review) },
       metrics: m,
       funnel: f,
       pending: pending.map(withUpgrades),
@@ -10326,12 +12058,15 @@ async function decide(c, salon, action) {
   if (r.kind !== expectedKind) throw new HttpError(400, 'That action does not apply to this request.');
   if (r.status !== 'pending') return redirect('/app?ok=decided');
 
+  const form = await readForm(c.request);
+  if ((form.get('revision') ?? '0') !== String(r.revision)) throw new HttpError(409, 'Already changed');
   const decisionRef = randomToken(12);
   const stamp = c.now.toISOString();
   const newStatus = { confirm: 'confirmed', decline: 'declined', close: 'closed' }[action];
   let update;
   let payload = { ref: r.ref, slot: r.slot_date, start: r.start_min, total: r.total_min, price: r.price_cents, currency: r.currency };
 
+  const eventId = action === 'confirm' ? await reserveCalendar(c, salon, r) : null;
   if (action === 'confirm') {
     const guard = availabilityGuard(salon.id, r, c.now, id, true);
     update = () => c.db.prepare(`UPDATE requests SET status = 'confirmed', revision = revision + 1, decided_at = ?, decision_ref = ?, hold_expires_at = NULL
@@ -10344,11 +12079,17 @@ async function decide(c, salon, action) {
         .bind(newStatus, stamp, decisionRef, id, salon.id, 'pending', expectedKind, r.revision);
   }
 
-  const results = await writeWithEvent(c.db, salon.id, `request.${newStatus}`, payload, () => [update()], {
+  const results = await writeWithEvent(c.db, salon.id, `request.${newStatus}`, payload, () => [
+    update(),
+    ...(eventId ? [c.db.prepare(`UPDATE calendar_entries SET state = 'active'
+      WHERE event_id = ? AND EXISTS(SELECT 1 FROM requests WHERE id = ? AND decision_ref = ?)`)
+      .bind(eventId, id, decisionRef)] : []),
+  ], {
     condition: 'EXISTS (SELECT 1 FROM requests WHERE id = ? AND decision_ref = ?)',
     conditionParams: [id, decisionRef],
     at: () => c.now,
   });
+  if (salon.calendar_bound && (action === 'decline' || !results[0].meta.changes)) await reconcileCalendar(c, salon.id);
   if (results[0].meta.changes === 1) {
     if (newStatus === 'confirmed' && !salon.is_demo) {
       const day = localNow(salon.timezone, c.now).date;
@@ -10366,22 +12107,22 @@ async function decide(c, salon, action) {
 
 /* --------------------------------- services -------------------------------- */
 
-function readService(f) {
+function readService(f, salon) {
   const name = f.text('name', { label: 'Name', max: 80 });
   const duration = f.int('duration', { label: 'Length', min: 5, max: 600 });
   const price = parseMoney(f.raw('price'));
-  if (price === null || price > 100000000) f.fail('price', f.t('Enter a price such as 40 or 40.50.'));
+  if (!price || price > 100000000 || (['JPY', 'ISK'].includes(salon.currency) && price % 100)) f.fail('price', f.t('Enter a price such as 40 or 40.50.'));
   return { name, duration, price };
 }
 
 async function servicesPage(c, salon, extra = {}) {
-  const [services, upgrades] = await Promise.all([listServices(c.db, salon.id), listUpgrades(c.db, salon.id)]);
-  return page(servicesView(c, { services, upgrades, flashCode: flashCode(c), banners: banners(c), ...extra }), extra.errors ? 400 : 200);
+  const [services, upgrades, windows] = await Promise.all([listServices(c.db, salon.id), listUpgrades(c.db, salon.id), listWindows(c.db, salon.id)]);
+  return page(servicesView(c, { services, upgrades, windows, flashCode: flashCode(c), banners: banners(c), ...extra }), extra.errors ? 400 : 200);
 }
 
 async function addService(c, salon) {
   const f = new FormReader(await readForm(c.request), c.t);
-  const v = readService(f);
+  const v = readService(f, salon);
   const { n } = await c.db.prepare('SELECT COUNT(*) AS n FROM services WHERE salon_id = ?').bind(salon.id).first();
   if (n >= LIMIT.services) f.fail('name', c.t('You can have up to {n} services.', { n: LIMIT.services }));
   if (!f.ok) return servicesPage(c, salon, { values: { name: f.raw('name'), duration: f.raw('duration'), price: f.raw('price') }, errors: f.errors });
@@ -10406,7 +12147,7 @@ async function updateService(c, salon) {
     return redirect(`/app/services?ok=${active ? 'service_shown' : 'service_hidden'}`);
   }
   if (action !== 'save') throw new HttpError(400, 'Unknown action.');
-  const v = readService(f);
+  const v = readService(f, salon);
   if (!f.ok) {
     return servicesPage(c, salon, { values: { name: f.raw('name'), duration: f.raw('duration'), price: f.raw('price') }, errors: f.errors, editId: id });
   }
@@ -10431,7 +12172,7 @@ async function readUpgrade(c, salon, f) {
   const minutes = f.int('minutes', { label: 'Extra minutes', min: 5, max: 240 });
   const scope = f.raw('service');
   let serviceId = null;
-  if (scope !== 'all' && scope !== '') {
+  if (scope !== 'all') {
     let sid = null;
     try {
       sid = toId(scope);
@@ -10442,7 +12183,7 @@ async function readUpgrade(c, salon, f) {
     if (!s) f.fail('service', c.t('Choose a service from the list.'));
     else serviceId = s.id;
   }
-  return { name, minutes, serviceId };
+  return { name, minutes, serviceId, stackable: f.checkbox('stackable') ? 1 : 0 };
 }
 
 async function upgradesPage(c, salon, extra = {}) {
@@ -10455,12 +12196,12 @@ async function addUpgrade(c, salon) {
   const v = await readUpgrade(c, salon, f);
   const { n } = await c.db.prepare('SELECT COUNT(*) AS n FROM upgrades WHERE salon_id = ?').bind(salon.id).first();
   if (n >= LIMIT.upgrades) f.fail('name', c.t('You can have up to {n} upgrades.', { n: LIMIT.upgrades }));
-  if (!f.ok) return upgradesPage(c, salon, { values: { name: f.raw('name'), minutes: f.raw('minutes'), service: f.raw('service') }, errors: f.errors });
+  if (!f.ok) return upgradesPage(c, salon, { values: { name: f.raw('name'), minutes: f.raw('minutes'), service: f.raw('service'), stackable: v.stackable }, errors: f.errors });
   const row = await c.db
-    .prepare('INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id')
-    .bind(salon.id, v.serviceId, v.name, v.minutes, c.now.toISOString())
+    .prepare('INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at, stackable) VALUES (?, ?, ?, ?, ?, ?) RETURNING id')
+    .bind(salon.id, v.serviceId, v.name, v.minutes, c.now.toISOString(), v.stackable)
     .first();
-  await appendEvent(c.db, salon.id, 'upgrade.created', { id: row.id, name: v.name, added_min: v.minutes, service_id: v.serviceId }, { at: () => c.now });
+  await appendEvent(c.db, salon.id, 'upgrade.created', { id: row.id, name: v.name, added_min: v.minutes, service_id: v.serviceId, stackable: v.stackable }, { at: () => c.now });
   return redirect('/app/upgrades?ok=upgrade_added');
 }
 
@@ -10479,13 +12220,13 @@ async function updateUpgrade(c, salon) {
   if (action !== 'save') throw new HttpError(400, 'Unknown action.');
   const v = await readUpgrade(c, salon, f);
   if (!f.ok) {
-    return upgradesPage(c, salon, { values: { name: f.raw('name'), minutes: f.raw('minutes'), service: f.raw('service') }, errors: f.errors, editId: id });
+    return upgradesPage(c, salon, { values: { name: f.raw('name'), minutes: f.raw('minutes'), service: f.raw('service'), stackable: v.stackable }, errors: f.errors, editId: id });
   }
   await c.db
-    .prepare('UPDATE upgrades SET name = ?, added_min = ?, service_id = ? WHERE id = ? AND salon_id = ?')
-    .bind(v.name, v.minutes, v.serviceId, id, salon.id)
+    .prepare('UPDATE upgrades SET name = ?, added_min = ?, service_id = ?, stackable = ?, needs_review = 0 WHERE id = ? AND salon_id = ?')
+    .bind(v.name, v.minutes, v.serviceId, v.stackable, id, salon.id)
     .run();
-  await appendEvent(c.db, salon.id, 'upgrade.updated', { id, name: v.name, added_min: v.minutes, service_id: v.serviceId }, { at: () => c.now });
+  await appendEvent(c.db, salon.id, 'upgrade.updated', { id, name: v.name, added_min: v.minutes, service_id: v.serviceId, stackable: v.stackable }, { at: () => c.now });
   return redirect('/app/upgrades?ok=upgrade_saved');
 }
 
@@ -10531,21 +12272,32 @@ async function applySetup(c, salon) {
     if (!s.on) return;
     const minutes = Number(s.minutes);
     const price = parseMoney(s.price);
-    if (!s.name || s.name.length > 80 || !Number.isInteger(minutes) || minutes < 5 || minutes > 600 || price === null || price > 100000000) {
+    if (!s.name || s.name.length > 80 || !Number.isInteger(minutes) || minutes < 5 || minutes > 600 || !price || price > 100000000 || (['JPY', 'ISK'].includes(salon.currency) && price % 100)) {
       f.fail(`s${i}`, c.t('Check the name, minutes and price of this service.'));
-    } else chosenServices.push({ name: s.name, minutes, price });
+    } else chosenServices.push({ index: i, name: s.name, minutes, price });
   });
+  if (!form.has('pairs') && chosenServices.length > 1) {
+    f.fail('services', c.t('Reload the setup page to check which treatment goes with each service.'));
+  }
   const chosenUpgrades = [];
   upgrades.forEach((u, i) => {
     if (!u.on) return;
+    // Old forms had no pair marker. A single selected service is unambiguous.
+    const paired = form.has('pairs') || chosenServices.length !== 1 ? i : chosenServices[0].index;
+    if (!services[paired]?.on) return;
     const minutes = Number(u.minutes);
     if (!u.name || u.name.length > 80 || !Number.isInteger(minutes) || minutes < 5 || minutes > 240) {
       f.fail(`u${i}`, c.t('Check the name and minutes of this upgrade.'));
-    } else chosenUpgrades.push({ name: u.name, minutes });
+    } else chosenUpgrades.push({ index: paired, name: u.name, minutes });
   });
   if (!services.some((s) => s.on)) f.fail('services', c.t('Choose at least one service.'));
   const hours = readHours(c, f, form);
-  const counts = await setupCounts(c.db, salon.id);
+  const counts = await c.db.prepare(`SELECT
+    (SELECT COUNT(*) FROM services WHERE salon_id = ?) AS services,
+    (SELECT COUNT(*) FROM upgrades WHERE salon_id = ?) AS upgrades,
+    (SELECT COUNT(*) FROM windows WHERE salon_id = ?) AS windows`).bind(salon.id, salon.id, salon.id).first();
+  if (counts.upgrades + chosenUpgrades.length > LIMIT.upgrades) f.fail('services', c.t('You can have up to {n} upgrades.', { n: LIMIT.upgrades }));
+  if (counts.windows + hours.days.length > LIMIT.windows) f.fail('day', c.t('You can have up to {n} quiet-hour entries.', { n: LIMIT.windows }));
   if (counts.services + chosenServices.length > LIMIT.services) f.fail('services', c.t('You can have up to {n} services.', { n: LIMIT.services }));
   if (!f.ok) {
     const values = { services, upgrades, days: hours.days, start: f.raw('start'), end: f.raw('end'), capacity: f.raw('capacity') };
@@ -10559,12 +12311,15 @@ async function applySetup(c, salon) {
     'setup.applied',
     { template: template.id, services: chosenServices.length, upgrades: chosenUpgrades.length, weekdays, start_min: hours.start, end_min: hours.end, capacity: hours.capacity },
     () => [
-      ...chosenServices.map((s) =>
+      // A D1 batch runs as one transaction. Insert children immediately after
+      // their service. Names, prices and skipped rows never determine identity.
+      ...chosenServices.flatMap(s => [
         c.db.prepare('INSERT INTO services (salon_id, name, duration_min, price_cents, created_at) VALUES (?, ?, ?, ?, ?)').bind(salon.id, s.name, s.minutes, s.price, stamp),
-      ),
-      ...chosenUpgrades.map((u) =>
-        c.db.prepare('INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at) VALUES (?, NULL, ?, ?, ?)').bind(salon.id, u.name, u.minutes, stamp),
-      ),
+        ...chosenUpgrades.filter(u => u.index === s.index).map(u =>
+          c.db.prepare(`INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at)
+            VALUES (?, (SELECT MAX(id) FROM services WHERE salon_id = ?), ?, ?, ?)`).bind(salon.id, salon.id, u.name, u.minutes, stamp),
+        ),
+      ]),
       ...weekdays.map((d) =>
         c.db
           .prepare('INSERT INTO windows (salon_id, weekday, start_min, end_min, capacity, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -10579,15 +12334,20 @@ async function applySetup(c, salon) {
 /* ------------------------------- quiet hours ------------------------------- */
 
 async function hoursPage(c, salon, extra = {}) {
-  const windows = await listWindows(c.db, salon.id);
-  return page(hoursView(c, { windows, flashCode: flashCode(c), banners: banners(c), ...extra }), extra.errors ? 400 : 200);
+  const [windows, services] = await Promise.all([listWindows(c.db, salon.id), listServices(c.db, salon.id)]);
+  return page(hoursView(c, { windows, services, flashCode: flashCode(c), banners: banners(c), ...extra }), extra.errors ? 400 : 200);
 }
 
 async function addHours(c, salon) {
   const form = await readForm(c.request);
   const f = new FormReader(form, c.t);
   const hours = readHours(c, f, form);
-  const values = { days: hours.days, start: f.raw('start'), end: f.raw('end'), capacity: f.raw('capacity') };
+  const scope = f.raw('service') || 'all';
+  const serviceId = scope === 'all' ? null : Number(scope);
+  if (scope !== 'all' && (!Number.isSafeInteger(serviceId) || serviceId < 1 || !await getService(c.db, salon.id, serviceId))) {
+    f.fail('service', c.t('Choose a service from the list.'));
+  }
+  const values = { service: scope, days: hours.days, start: f.raw('start'), end: f.raw('end'), capacity: f.raw('capacity') };
   const { n } = await c.db.prepare('SELECT COUNT(*) AS n FROM windows WHERE salon_id = ?').bind(salon.id).first();
   if (n + hours.days.length > LIMIT.windows) f.fail('day', c.t('You can have up to {n} quiet-hour entries.', { n: LIMIT.windows }));
   if (!f.ok) return hoursPage(c, salon, { values, errors: f.errors });
@@ -10597,12 +12357,12 @@ async function addHours(c, salon) {
     c.db,
     salon.id,
     'window.created',
-    { weekdays, start_min: hours.start, end_min: hours.end, capacity: hours.capacity },
+    { service_id: serviceId, weekdays, start_min: hours.start, end_min: hours.end, capacity: hours.capacity },
     () =>
       weekdays.map((d) =>
         c.db
-          .prepare('INSERT INTO windows (salon_id, weekday, start_min, end_min, capacity, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-          .bind(salon.id, d, hours.start, hours.end, hours.capacity, stamp),
+          .prepare('INSERT INTO windows (salon_id, weekday, start_min, end_min, capacity, created_at, service_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .bind(salon.id, d, hours.start, hours.end, hours.capacity, stamp, serviceId),
       ),
     { at: () => c.now },
   );
@@ -10627,7 +12387,7 @@ async function deleteHours(c, salon) {
 /* ---------------------------------- share ---------------------------------- */
 
 async function sharePage(c, salon) {
-  return page(shareView(c, { publicUrl: publicUrl(c, salon), banners: banners(c) }));
+  return page(shareView(c, { services: await listServices(c.db, salon.id, { activeOnly: true }), publicUrl: publicUrl(c, salon), banners: banners(c) }));
 }
 
 async function poster(c, salon) {
@@ -10678,6 +12438,14 @@ async function saveSettings(c, salon) {
   if (!isValidSlug(slug)) f.fail('slug', c.t('Use 2 to 40 lowercase letters, numbers or dashes, starting and ending with a letter or number.'));
   if (!isValidTimeZone(values.timezone)) f.fail('timezone', c.t('Choose your time zone.'));
   f.oneOf('currency', CURRENCIES, { message: 'Choose a valid currency.' });
+  if (f.ok && values.currency !== salon.currency) {
+    const prices = await c.db.prepare('SELECT COUNT(*) AS n, MAX(price_cents % 100) AS cents FROM services WHERE salon_id = ?').bind(salon.id).first();
+    if (prices.cents && ['ISK', 'JPY'].includes(values.currency)) {
+      f.fail('currency', c.t('Use whole amounts for this currency. Check all service prices first.'));
+    } else if (prices.n && form.get('accept_currency') !== values.currency) {
+      f.fail('currency', c.t('Changing currency keeps the same numbers. Check every menu price before confirming.'));
+    }
+  }
   const locale = values.locale ? f.oneOf('locale', LOCALES, { message: 'Choose a language from the list.' }) : salon.locale;
   const uplift = f.int('uplift', { label: 'Minimum extra time', min: MIN_UPLIFT_PCT, max: 200 });
   const lead = f.oneOf('lead', NOTICE_MINUTES, { message: 'Choose a notice period from the list.' });
@@ -10686,12 +12454,12 @@ async function saveSettings(c, salon) {
     if (taken) f.fail('slug', c.t('That address is already taken. Try another one.'));
   }
   if (values.timezone !== salon.timezone) {
-    const { n } = await c.db.prepare("SELECT COUNT(*) AS n FROM requests WHERE salon_id = ? AND kind = 'offer' AND status IN ('pending','confirmed') AND outcome IS NULL AND slot_date >= ?").bind(salon.id,localNow(salon.timezone,c.now).date).first();
-    if (n) f.fail('timezone',c.t('Handle future appointments before changing the time zone.'));
+    const { n } = await c.db.prepare("SELECT COUNT(*) AS n FROM requests WHERE salon_id = ? AND kind = 'offer' AND status IN ('pending','confirmed') AND outcome IS NULL AND slot_date >= ?").bind(salon.id, localNow(salon.timezone, c.now).date).first();
+    if (n) f.fail('timezone', c.t('Handle future appointments before changing the time zone.'));
   }
   if (!f.ok) return settingsPage(c, salon, { values, errors: f.errors });
   try {
-    await writeWithEvent(
+    const [saved] = await writeWithEvent(
       c.db,
       salon.id,
       'settings.updated',
@@ -10699,12 +12467,16 @@ async function saveSettings(c, salon) {
       () => [
         c.db
           .prepare(
-            'UPDATE salons SET name = ?, slug = ?, address = ?, phone = ?, timezone = ?, currency = ?, locale = ?, min_uplift_pct = ?, lead_min = ? WHERE id = ?',
+            `UPDATE salons SET name = ?, slug = ?, address = ?, phone = ?, timezone = ?, currency = ?, locale = ?, min_uplift_pct = ?, lead_min = ?
+              WHERE id = ? AND timezone = ? AND (timezone = ? OR NOT EXISTS (SELECT 1 FROM requests
+              WHERE salon_id = salons.id AND kind = 'offer' AND status IN ('pending','confirmed') AND outcome IS NULL AND slot_date >= ?))`,
           )
-          .bind(name, slug, address || null, phone || null, values.timezone, values.currency, locale, uplift, Number(lead), salon.id),
+          .bind(name, slug, address || null, phone || null, values.timezone, values.currency, locale, uplift, Number(lead), salon.id,
+            salon.timezone, values.timezone, localNow(salon.timezone, c.now).date),
       ],
-      { at: () => c.now },
+      { condition: 'changes() = 1', at: () => c.now },
     );
+    if (!saved.meta.changes) throw new HttpError(409, 'Already changed');
   } catch (err) {
     if (/UNIQUE constraint failed: salons\.slug/.test(String(err && err.message))) {
       f.fail('slug', c.t('That address is already taken. Try another one.'));
@@ -10760,7 +12532,12 @@ async function deleteAccount(c, salon) {
     f.fail('password', c.t('That is not your password.'));
     return settingsPage(c, salon, { delErrors: f.errors });
   }
-  await c.db.prepare('DELETE FROM salons WHERE id = ?').bind(salon.id).run();
+  const removed = await c.db.prepare(`DELETE FROM salons WHERE id = ?
+    AND NOT EXISTS (SELECT 1 FROM requests WHERE (salon_id = ? OR source_id = ?) AND channel = 'nexus'
+      AND referral_cents > 0 AND settled_at IS NULL AND (outcome = 'completed' OR (outcome IS NULL AND status IN ('pending','confirmed'))))
+    AND NOT EXISTS (SELECT 1 FROM calendar_entries WHERE salon_id = ? AND end_at > ?)`)
+    .bind(salon.id, salon.id, salon.id, salon.id, c.now.toISOString()).run();
+  if (!removed.meta.changes) throw new HttpError(409, 'Resolve open visits and referral fees before deleting this account.');
   const cookie = serializeCookie(cookieName('sid', c.secure), '', { maxAge: 0, secure: c.secure });
   return redirect(`/login?ok=deleted&lang=${c.locale}`, { cookies: [cookie] });
 }
@@ -10770,7 +12547,7 @@ async function exportCsv(c, salon) {
   const rows = await requestsWhere(c.db, salon.id, '1 = 1', [], { order: 'created_at, id', limit: 100000 });
   const header = [
     t('Reference'), t('Type'), t('Status'), t('Service'), t('Upgrades'), t('Date'), t('Start'), t('End'),
-    t('Minutes'), t('Price'), t('Standard price'), t('Currency'), t('Client'), t('Contact'), t('Note'), t('Language'), t('Received'), t('Answered'),
+    t('Minutes'), t('Price'), t('Standard price'), t('Currency'), t('Client'), t('Contact'), t('Note'), t('Language'), t('Received'), t('Answered'), 'RRN', t('From waitlist'), t('Extra minutes'), t('Canceled by'),
   ];
   const data = rows.map((r) => [
     r.ref,
@@ -10790,7 +12567,7 @@ async function exportCsv(c, salon) {
     r.note || '',
     r.locale,
     r.created_at,
-    r.decided_at || '',
+    r.decided_at || '', r.channel, r.recovered_at || '', r.added_min, r.canceled_by || '',
   ]);
   return new Response(toCsv(header, data), {
     headers: {
@@ -10829,41 +12606,41 @@ async function audit(c, salon) {
 }
 
 function registerApp(r) {
-  r.get('/app', authed(dashboard));
-  r.post('/app/requests/:id/confirm', authed((c, s) => decide(c, s, 'confirm')));
-  r.post('/app/requests/:id/decline', authed((c, s) => decide(c, s, 'decline')));
-  r.post('/app/requests/:id/close', authed((c, s) => decide(c, s, 'close')));
-  r.get('/app/services', authed((c, s) => servicesPage(c, s)));
-  r.post('/app/services', authed(addService));
-  r.post('/app/services/:id', authed(updateService));
-  r.get('/app/upgrades', authed((c, s) => upgradesPage(c, s)));
-  r.post('/app/upgrades', authed(addUpgrade));
-  r.post('/app/upgrades/:id', authed(updateUpgrade));
-  r.get('/app/setup', authed((c) => setupPage(c)));
-  r.post('/app/setup', authed(applySetup));
-  r.get('/app/hours', authed((c, s) => hoursPage(c, s)));
-  r.post('/app/hours', authed(addHours));
-  r.post('/app/hours/:id/delete', authed(deleteHours));
-  r.get('/app/share', authed(sharePage));
-  r.get('/app/poster', authed(poster));
-  r.get('/app/qr.svg', authed(qrCode));
-  r.get('/app/settings', authed((c, s) => settingsPage(c, s)));
-  r.post('/app/settings', authed(saveSettings));
-  r.post('/app/settings/account', authed((c) => saveAccount(c)));
-  r.post('/app/settings/calendar', authed(newCalendarToken));
-  r.post('/app/settings/password', authed(changePassword));
-  r.post('/app/settings/delete', authed(deleteAccount));
-  r.get('/app/export/requests.csv', authed(exportCsv));
-  r.get('/app/plan', authed(plan));
-  r.post('/app/plan/interest', authed(registerInterest));
-  r.post('/app/billing/checkout', authed(checkout));
-  r.get('/app/audit', authed(audit));
+  r.get('/app', protectedRoute(dashboard, { staff: true }));
+  r.post('/app/requests/:id/confirm', protectedRoute((c, s) => decide(c, s, 'confirm'), { staff: true }));
+  r.post('/app/requests/:id/decline', protectedRoute((c, s) => decide(c, s, 'decline'), { staff: true }));
+  r.post('/app/requests/:id/close', protectedRoute((c, s) => decide(c, s, 'close'), { staff: true }));
+  r.get('/app/services', protectedRoute((c, s) => servicesPage(c, s)));
+  r.post('/app/services', protectedRoute(addService));
+  r.post('/app/services/:id', protectedRoute(updateService));
+  r.get('/app/upgrades', protectedRoute((c, s) => upgradesPage(c, s)));
+  r.post('/app/upgrades', protectedRoute(addUpgrade));
+  r.post('/app/upgrades/:id', protectedRoute(updateUpgrade));
+  r.get('/app/setup', protectedRoute((c) => setupPage(c)));
+  r.post('/app/setup', protectedRoute(applySetup));
+  r.get('/app/hours', protectedRoute((c, s) => hoursPage(c, s)));
+  r.post('/app/hours', protectedRoute(addHours));
+  r.post('/app/hours/:id/delete', protectedRoute(deleteHours));
+  r.get('/app/share', protectedRoute(sharePage));
+  r.get('/app/poster', protectedRoute(poster));
+  r.get('/app/qr.svg', protectedRoute(qrCode));
+  r.get('/app/settings', protectedRoute((c, s) => settingsPage(c, s)));
+  r.post('/app/settings', protectedRoute(saveSettings));
+  r.post('/app/settings/account', protectedRoute((c) => saveAccount(c)));
+  r.post('/app/settings/calendar', protectedRoute(newCalendarToken));
+  r.post('/app/settings/password', protectedRoute(changePassword));
+  r.post('/app/settings/delete', protectedRoute(deleteAccount));
+  r.get('/app/export/requests.csv', protectedRoute(exportCsv));
+  r.get('/app/plan', protectedRoute(plan));
+  r.post('/app/plan/interest', protectedRoute(registerInterest));
+  r.post('/app/billing/checkout', protectedRoute(checkout));
+  r.get('/app/audit', protectedRoute(audit));
 }
 return { registerApp };
 })();
 
 // src/views/admin.js
-const __m51 = (() => {
+const __m56 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Operator page: traction across all salons, subscriptions, delivery problems,
 // and one-time reset links. Switched off unless ADMIN_KEY (24+ characters) is set.
@@ -10888,8 +12665,6 @@ function adminLoginView(c, { error = '' } = {}) {
   return sitePage(c, { title: 'Operator', body, bare: true });
 }
 
-const pct = (a, b) => (b > 0 ? `${Math.round((a / b) * 100)}%` : '–');
-
 function adminView(c, { totals, salons, interest, funnel, billing, outbox, errors, resetLink = null }) {
   const t = c.t;
   const body = html`<div class="wrap">
@@ -10909,20 +12684,21 @@ ${
 }
 <dl class="ledger">
   <div><dt>Salons</dt><dd>${totals.salons}</dd></div>
-  <div><dt>Ready to take requests</dt><dd>${totals.ready}</dd></div>
+  <div><dt>Salons with services, upgrades and hours</dt><dd>${totals.ready}</dd></div>
   <div><dt>Requests received</dt><dd>${totals.offers}</dd></div>
   <div><dt>Confirmed</dt><dd>${totals.confirmed}</dd></div>
 </dl>
 
 <section class="panel">
   <h2>Last 30 days, all salons</h2>
+  <p class="small muted">Each opening of a page counts as one view.</p>
   <section class="table-wrap" tabindex="0" aria-label="Last 30 days, all salons"><table class="list">
-    <thead><tr><th scope="col">Page visits</th><th scope="col">Saw upgraded times</th><th scope="col">Requests</th><th scope="col">Confirmed</th><th scope="col">Waitlist</th></tr></thead>
+    <thead><tr><th scope="col">Salon page views</th><th scope="col">Offer page views</th><th scope="col">Requests</th><th scope="col">Confirmed</th><th scope="col">Waitlist</th></tr></thead>
     <tbody><tr>
       <td class="num">${funnel.view}</td>
-      <td class="num">${funnel.offers} <span class="muted small">${pct(funnel.offers, funnel.view)}</span></td>
-      <td class="num">${funnel.request} <span class="muted small">${pct(funnel.request, funnel.offers)}</span></td>
-      <td class="num">${funnel.confirmed} <span class="muted small">${pct(funnel.confirmed, funnel.request)}</span></td>
+      <td class="num">${funnel.offers}</td>
+      <td class="num">${funnel.request}</td>
+      <td class="num">${funnel.confirmed}</td>
       <td class="num">${funnel.waitlist}</td>
     </tr></tbody>
   </table></section>
@@ -10935,7 +12711,7 @@ ${
       ? html`<p>Provider: ${billing.provider}. Active: ${billing.counts.active || 0}, on trial: ${billing.counts.trialing || 0}, payment problems: ${billing.counts.past_due || 0}, cancelled: ${billing.counts.canceled || 0}, inactive: ${(billing.counts.expired || 0) + (billing.counts.paused || 0)}.${
           billing.mrrCents ? html` Estimated subscription run rate: ${t.money(billing.mrrCents, billing.currency || 'EUR')}.` : ''
         }</p>`
-      : html`<p class="muted">Billing is off: every salon uses Reflow for free (beta). See DEPLOY.md to switch it on.</p>`
+      : html`<p class="muted">Billing is off: every salon uses RRN for free (beta). See DEPLOY.md to switch it on.</p>`
   }
 </section>
 
@@ -10960,7 +12736,7 @@ ${
     <td class="small">${s.services} services, ${s.upgrades} upgrades, ${s.windows} quiet windows</td>
     <td class="num">${s.offers}</td>
     <td class="num">${s.confirmed}</td>
-    <td class="num nowrap">${t.money(s.revenue_cents, s.currency)}</td>
+    <td class="num nowrap">${Object.entries(s.amounts).map(([currency, cents]) => t.money(cents, currency)).join(' · ') || t.money(0, s.currency)}</td>
     <td class="small">${s.billing_status}</td>
     <td class="num nowrap">${s.last_request ? s.last_request.slice(0, 10) : 'none'}</td>
     <td class="small">${s.users.map(
@@ -10990,20 +12766,20 @@ return { adminLoginView, adminView };
 })();
 
 // src/routes/admin.js
-const __m52 = (() => {
+const __m57 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Operator page. Disabled (404) unless ADMIN_KEY is configured.
 
 const { HttpError, readForm, redirect } = __m6;
 const { timingSafeEqual } = __m1;
-const { hit, limiterKey } = __m23;
+const { hit, limiterKey } = __m22;
 const { startAdminSession, isAdmin, endAdminSession, createResetToken } = __m11;
-const { dailyMaintenance } = __m25;
-const { funnel } = __m26;
-const { toCsv } = __m45;
+const { dailyMaintenance } = __m32;
+const { funnel } = __m33;
+const { toCsv } = __m50;
 const { addDays } = __m9;
-const { adminLoginView, adminView } = __m51;
-const { page, toId, nowSec } = __m39;
+const { adminLoginView, adminView } = __m56;
+const { page, toId, nowSec } = __m21;
 
 function enabled(c) {
   if (!c.config.adminKey) throw new HttpError(404, 'This page does not exist.');
@@ -11015,16 +12791,20 @@ async function salonRows(c) {
     .prepare(
       `SELECT s.id, s.slug, s.name, s.currency, s.created_at, s.locale, s.billing_status,
          (SELECT COUNT(*) FROM services WHERE salon_id = s.id AND active = 1) AS services,
-         (SELECT COUNT(*) FROM upgrades WHERE salon_id = s.id AND active = 1) AS upgrades,
+         (SELECT COUNT(*) FROM upgrades WHERE salon_id = s.id AND active = 1 AND needs_review = 0) AS upgrades,
          (SELECT COUNT(*) FROM windows WHERE salon_id = s.id) AS windows,
          (SELECT COUNT(*) FROM requests WHERE salon_id = s.id AND kind = 'offer') AS offers,
-         (SELECT COUNT(*) FROM requests WHERE salon_id = s.id AND kind = 'offer' AND status = 'confirmed') AS confirmed,
-         (SELECT COALESCE(SUM(price_cents), 0) FROM requests WHERE salon_id = s.id AND kind = 'offer' AND outcome = 'completed') AS revenue_cents,
+         (SELECT COUNT(*) FROM requests WHERE salon_id = s.id AND kind = 'offer' AND status = 'confirmed' AND (outcome IS NULL OR outcome = 'completed')) AS confirmed,
+         (SELECT json_group_object(currency, cents) FROM (
+           SELECT currency, SUM(price_cents) AS cents FROM requests
+           WHERE salon_id = s.id AND kind = 'offer' AND outcome = 'completed'
+           GROUP BY currency ORDER BY currency
+         )) AS by_currency,
          (SELECT MAX(created_at) FROM requests WHERE salon_id = s.id) AS last_request
        FROM salons s WHERE s.is_demo = 0 ORDER BY s.created_at DESC, s.id DESC LIMIT 1000`,
     )
     .all();
-  return results;
+  return results.map(s => ({ ...s, amounts: JSON.parse(s.by_currency || '{}') }));
 }
 
 async function overview(c, resetLink = null) {
@@ -11108,10 +12888,10 @@ async function adminCsv(c) {
   enabled(c);
   if (!(await isAdmin(c.db, c.request, { secure: c.secure, now: c.now }))) return redirect('/admin');
   const rows = await salonRows(c);
-  const header = ['id', 'name', 'slug', 'joined', 'language', 'plan', 'services', 'upgrades', 'quiet_windows', 'requests', 'confirmed', 'revenue', 'currency', 'last_request'];
+  const header = ['id', 'name', 'slug', 'joined', 'language', 'plan', 'services', 'upgrades', 'quiet_windows', 'requests', 'confirmed', 'completed_value', 'currency', 'last_request', 'completed_cents_by_currency'];
   const data = rows.map((s) => [
     s.id, s.name, s.slug, s.created_at.slice(0, 10), s.locale, s.billing_status, s.services, s.upgrades, s.windows,
-    s.offers, s.confirmed, (s.revenue_cents / 100).toFixed(2), s.currency, s.last_request ? s.last_request.slice(0, 10) : '',
+    s.offers, s.confirmed, ((s.amounts[s.currency] || 0) / 100).toFixed(2), s.currency, s.last_request ? s.last_request.slice(0, 10) : '', s.by_currency,
   ]);
   return new Response(toCsv(header, data), {
     headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="salons-${c.now.toISOString().slice(0, 10)}.csv"` },
@@ -11128,17 +12908,740 @@ function registerAdmin(r) {
 return { registerAdmin };
 })();
 
-// src/lifecycle.js
-const __m53 = (() => {
+// src/routes/partners.js
+const __m58 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-const { writeWithEvent } = __m22;
+const { html } = __m19;
+const { appPage, sitePage } = __m20;
+const { page, protectedRoute } = __m21;
+const { HttpError, redirect, readForm } = __m6;
+const { randomToken, sha256Hex } = __m1;
+const { writeWithEvent } = __m26;
+const { hasAccess } = __m2;
+
+const base = '/app/network';
+
+function unavailable() {
+  return new HttpError(409, 'Connection unavailable.');
+}
+
+async function balances(c, salon) {
+  const { results } = await c.db.prepare(`SELECT r.source_id,r.salon_id,r.currency,COUNT(*) AS n,
+    SUM(r.referral_cents) AS total,MAX(r.id) AS last_id,MAX(r.token) AS nonce,a.name AS sender,b.name AS recipient
+    FROM requests r JOIN salons a ON a.id = r.source_id JOIN salons b ON b.id = r.salon_id
+    WHERE r.channel = 'nexus' AND r.outcome = 'completed' AND r.referral_cents > 0 AND r.settled_at IS NULL
+      AND (r.source_id = ? OR r.salon_id = ?) GROUP BY r.source_id,r.salon_id,r.currency ORDER BY r.currency, r.salon_id`)
+    .bind(salon.id, salon.id).all();
+  // Opaque receipt for the displayed balance, without sharing a booking id.
+  return Promise.all(results.map(async row => ({
+    ...row, receipt: await sha256Hex(JSON.stringify([row.source_id, row.salon_id, row.currency, row.n, row.total, row.last_id, row.nonce])),
+  })));
+}
+
+async function partnerPanel(c, salon) {
+  const t = c.t;
+  const rows = await balances(c, salon);
+  const joined = await c.db.prepare(`SELECT s.name,s.slug FROM partner_intros i JOIN salons s ON s.id = i.peer_id
+    WHERE i.salon_id = ? AND i.expires_at > ? ORDER BY i.expires_at DESC`).bind(salon.id, c.now.toISOString()).all();
+  return html`<section class="panel"><h2>${t('Referral fees')}</h2>
+    <p>${t('Only completed Nexus visits earn a fee. Pay the other salon directly. Only the referring owner can acknowledge receipt.')}</p>
+    ${rows.length ? rows.map(b => html`<article class="net-card"><h3>${b.recipient} → ${b.sender}</h3>
+      <p>${b.source_id === salon.id ? t('Due to you') : t('You owe')} · <strong>${t.money(b.total, b.currency)}</strong> · ${t('Completed')} ${b.n}</p>
+      ${b.source_id !== salon.id ? '' : html`<form action="${base}/paid" method="post">
+        <input type="hidden" name="peer" value="${b.salon_id}"><input type="hidden" name="currency" value="${b.currency}">
+        <input type="hidden" name="total" value="${b.total}"><input type="hidden" name="n" value="${b.n}">
+        <input type="hidden" name="receipt" value="${b.receipt}">
+        <label class="check"><input type="checkbox" name="received" required>${t('I received this payment.')}</label>
+        <button class="btn btn-outline">${t('Confirm')}</button></form>`}</article>`) : html`<p>—</p>`}
+    </section>
+    ${c.config.networkEnabled && !salon.is_demo ? html`<section class="panel">
+      <h2>${t('Invite a new location')}</h2><p>${t('Share a private introduction with one owner. Both owners must still approve each service.')}</p>
+      <form method="post" action="${base}/introduce"><button class="btn btn-outline">${t('Create private link')}</button></form>
+      ${joined.results.map(row => html`<p>${row.name} · <code>${row.slug}</code></p>`)}
+    </section>` : ''}`;
+}
+
+async function paid(c, salon) {
+  const form = await readForm(c.request);
+  const row = (await balances(c, salon)).find(b => b.source_id === salon.id && String(b.salon_id) === form.get('peer') &&
+    b.currency === form.get('currency') && String(b.total) === form.get('total') && String(b.n) === form.get('n') &&
+    b.receipt === form.get('receipt'));
+  if (!row || form.get('received') !== 'on') throw unavailable();
+  const clause = `source_id = ? AND salon_id = ? AND channel = 'nexus' AND currency = ?
+    AND outcome = 'completed' AND referral_cents > 0 AND settled_at IS NULL`;
+  const args = [salon.id, row.salon_id, row.currency];
+  const [result] = await writeWithEvent(c.db, salon.id, 'nexus.received',
+    { payer: row.salon_id, currency: row.currency, cents: row.total, count: row.n }, () => [
+      c.db.prepare(`UPDATE requests SET settled_at = ? WHERE ${clause}
+        AND (SELECT COUNT(*) = ? AND SUM(referral_cents) = ? AND MAX(id) = ? FROM requests WHERE ${clause})`)
+        .bind(c.now.toISOString(), ...args, row.n, row.total, row.last_id, ...args),
+    ], { condition: 'changes() > 0', at: () => c.now });
+  if (!result.meta.changes) throw unavailable();
+  return redirect(base + '?ok=saved');
+}
+
+async function introduce(c, salon) {
+  if (!c.config.networkEnabled || salon.is_demo || !hasAccess(salon, c.billing, c.now)) throw unavailable();
+  const t = c.t, token = randomToken(32);
+  const expires = new Date(+c.now + 7 * 86400000).toISOString();
+  const inserted = await c.db.prepare(`INSERT INTO partner_intros(digest,salon_id,expires_at)
+    SELECT ?,?,? WHERE (SELECT COUNT(*) FROM partner_intros WHERE salon_id = ? AND expires_at > ?) < 20`)
+    .bind(await sha256Hex(token), salon.id, expires, salon.id, c.now.toISOString()).run();
+  if (!inserted.meta.changes) throw unavailable();
+  const title = t('Invite a new location');
+  return page(appPage(c, { title, current: base, body: html`<section class="panel share"><h1>${title}</h1>
+    <p>${t('Share a private introduction with one owner. Both owners must still approve each service.')}</p>
+    <textarea id="intro" rows="3" readonly aria-label="${title}">${c.url.origin}/connect/${token}</textarea>
+    <p>${t.instant(expires, salon.timezone)}</p><button class="btn btn-primary" data-copy="#intro">${t('Copy link')}</button>
+    <a class="btn" href="${base}">${t('Connections')}</a></section>` }));
+}
+
+async function introduction(c) {
+  const digest = await sha256Hex(c.params.token);
+  const from = await c.db.prepare(`SELECT s.name,s.slug,s.id FROM partner_intros i JOIN salons s ON i.salon_id = s.id
+    WHERE i.digest = ? AND i.peer_id IS NULL AND i.expires_at > ?`).bind(digest, c.now.toISOString()).first();
+  if (!from || !c.config.networkEnabled) throw unavailable();
+  const t = c.t;
+  const title = t('Connections');
+  return page(sitePage(c, { title, body: html`<div class="wrap narrow"><section class="panel">
+    <h1>${from.name} · ${from.slug}</h1>
+    <p>${t('Introduce your salon to this owner. No services or client details are shared automatically.')}</p>
+    <p><a href="/signup" target="_blank" rel="noopener noreferrer">${t('Create account')}</a> ·
+      <a href="/login" target="_blank" rel="noopener noreferrer">${t('Log in')}</a></p>
+    <form method="post" action="/connect/${c.params.token}">
+      <button class="btn btn-primary">${t('Introduce my salon')}</button>
+    </form></section></div>` }));
+}
+
+async function accept(c, salon) {
+  if (!c.config.networkEnabled || salon.is_demo || !hasAccess(salon, c.billing, c.now)) throw unavailable();
+  const result = await c.db.prepare(`UPDATE OR IGNORE partner_intros SET peer_id = ? WHERE digest = ? AND salon_id <> ?
+    AND expires_at > ? AND peer_id IS NULL AND NOT EXISTS (SELECT 1 FROM route_blocks WHERE
+     (target_id = ? AND source_id = partner_intros.salon_id) OR (source_id = ? AND target_id = partner_intros.salon_id))`)
+    .bind(salon.id, await sha256Hex(c.params.token), salon.id, c.now.toISOString(), salon.id, salon.id).run();
+  if (!result.meta.changes) throw unavailable();
+  return redirect(base + '?ok=saved');
+}
+
+function registerPartners(router) {
+  router.post(base + '/paid', protectedRoute(paid));
+  router.post(base + '/introduce', protectedRoute(introduce));
+  router.get('/connect/:token', introduction);
+  router.post('/connect/:token', protectedRoute(accept));
+}
+return { partnerPanel, registerPartners };
+})();
+
+// src/routes/network.js
+const __m59 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+// Connections between salons: invitations, approval, removal, blocking and the
+// owner's 90-day report. Only owners reach these pages (see protectedRoute).
+
+const { html } = __m19;
+const { appPage, notice } = __m20;
+const { page, toId, nowSec, protectedRoute } = __m21;
+const { HttpError, redirect, readForm } = __m6;
+const { listServices, salonBySlug, getService, salonById } = __m10;
+const { hasAccess } = __m2;
+const { registerPartners, partnerPanel } = __m58;
+const { compatible, sameTerms, partnerTerms } = __m29;
+const { reliability, referralFee } = __m30;
+const { writeWithEvent } = __m26;
+const { sha256Hex } = __m1;
+const { hit } = __m22;
+const { expireForSalon } = __m32;
+const { channelName, matchingRoutes, trackRecord, since, LIMITS, INVITATION_DAYS } = __m34;
+const { tk } = __m18;
+
+const base = '/app/network';
+const REFUSED = tk('Check service terms, existing connections and limits.');
+
+function allowed(c, salon) {
+  return c.config.networkEnabled && salon && !salon.is_demo && hasAccess(salon, c.billing, c.now);
+}
+
+function render(c, body, status = 200) {
+  return page(appPage(c, { title: c.t('Connections'), current: base, body }), status);
+}
+
+function identity(t, n) {
+  return html`<span class="badge">${channelName(n.channel)}</span>
+    <h3>${n.service_name}${n.target_service_name && n.target_service_name !== n.service_name ? html` → ${n.target_service_name}` : ''} · ${t.money(n.price_cents, n.currency)} · ${t.duration(n.base_min)}</h3>
+    ${n.channel === 'nexus' ? html`<p>${n.target_name} · ${t.money(n.target_cents, n.currency)} · ${t.duration(n.target_min)}</p>
+      <p>${t('Referral fees')} · ${n.fee_percent}% · ${t.money(referralFee(n.target_cents, n.fee_percent, n.currency), n.currency)} → ${n.source_name}</p>
+      <p class="small">${t('Only completed Nexus visits earn a fee. Pay the other salon directly. Only the referring owner can acknowledge receipt.')}</p>` : ''}
+    <p><strong>${n.source_name} → ${n.target_name}</strong><br>
+    /s/${n.source_slug} · ${n.source_address}<br>/s/${n.target_slug} · ${n.target_address} · ${n.timezone}</p>`;
+}
+
+async function performance(c, salon) {
+  const t = c.t;
+  const args = [salon.id, since(c)];
+  const { results: received } = await c.db
+    .prepare(
+      `SELECT channel, currency, COUNT(*) AS n,
+         SUM(recovered_at IS NOT NULL) AS recovered, SUM(outcome IS 'completed') AS done, SUM(outcome IS 'no_show') AS absent,
+         SUM(CASE WHEN outcome = 'completed' THEN price_cents ELSE 0 END) AS value,
+         SUM(CASE WHEN outcome = 'completed' THEN added_min ELSE 0 END) AS extra,
+         SUM(CASE WHEN outcome = 'completed' THEN total_min ELSE 0 END) AS served
+       FROM requests WHERE salon_id = ? AND created_at >= ? AND kind = 'offer' GROUP BY channel, currency`,
+    )
+    .bind(...args)
+    .all();
+  // No other salon's client, time, price, service or request ID leaves this query.
+  const { results: sent } = await c.db
+    .prepare(
+      `SELECT channel, COUNT(*) AS n, SUM(outcome IS 'completed') AS done
+       FROM requests WHERE source_id = ? AND created_at >= ? GROUP BY channel`,
+    )
+    .bind(...args)
+    .all();
+  const { completed, missed } = await trackRecord(c, salon.id);
+  const card = (r) => html`<article class="net-card"><h3>${channelName(r.channel)} · ${r.currency}</h3>
+    <dl class="kpis"><dt>${t('Requests')}</dt><dd>${r.n}</dd><dt>${t('Completed')}</dt><dd>${r.done}</dd>
+      <dt>${t('From waitlist')}</dt><dd>${r.recovered}</dd>
+      <dt>${t('No-show')}</dt><dd>${r.absent}</dd>
+      <dt>${t('Completed service value')}</dt><dd>${t.money(r.value, r.currency)}</dd>
+      <dt>${t('Value per completed hour')}</dt><dd>${r.served ? t.money(Math.round((60 * r.value) / r.served), r.currency) : '—'}</dd>
+      <dt>${t('Extra minutes delivered')}</dt><dd>${r.extra}</dd></dl></article>`;
+  return html`<section class="panel"><h2>${t('Requests from the last 90 days')}</h2>
+    <p class="muted">${t('Completed service value excludes cancellations and no-shows. Payments are not tracked.')}</p>
+    <h3>${t('Received')}</h3><div class="net-grid">${received.length ? received.map(card) : t('No appointments found.')}</div>
+    <h3>${t('Referred elsewhere')}</h3>
+    ${sent.length ? sent.map((r) => html`<p>${channelName(r.channel)} · ${t('Requests')} ${r.n} · ${t('Completed')} ${r.done}</p>`) : html`<p>—</p>`}
+    <details><summary>Nexus · ${t('Ranking')} · ${Math.round(100 * reliability(completed, missed))}/100</summary>
+      <p>${t('Completions raise priority. Declines, expirations and salon cancellations lower it. Client cancellations and no-shows are excluded.')}</p>
+      <p>${t('Completed')} ${completed} · ${t('Missed')} ${missed}</p>
+      <code>100 × (${completed} + 2) / (${completed} + ${missed} + 4)</code>
+    </details>
+  </section>`;
+}
+
+function inviteForm(c, salon, services) {
+  const t = c.t;
+  if (!allowed(c, salon)) return notice('info', t('Connection unavailable.'));
+  if (!salon.address || !services.length) return html`<a href="/app/settings">${t('Address')}</a> · <a href="/app/services">${t('Services')}</a>`;
+  return html`<form method="post" action="${base}/invite">
+    <div class="row row-3">
+      <div class="field"><label for="channel">${t('Type')}</label><select id="channel" name="channel">
+        <option value="relay">Relay</option><option value="nexus">Nexus</option></select></div>
+      <div class="field"><label for="local">${t('Service')}</label><select id="local" name="service">${services.map(
+        (s) => html`<option value="${s.id}">${s.name} · ${t.money(s.price_cents, salon.currency)}</option>`,
+      )}</select></div>
+      <div class="field"><label for="peer">${t('Salon code after /s/')}</label>
+        <input id="peer" name="peer" maxlength="40" placeholder="studio-east" required></div>
+    </div>
+    <div class="field"><label for="fee">Nexus · ${t('Referral fees')} (%)</label>
+      <input type="number" name="fee" id="fee" min="1" max="25" step="1" value="5">
+      <span class="hint">Relay · 0%</span></div>
+    <button class="btn btn-primary">${t('Review connection')}</button>
+  </form>`;
+}
+
+function connectionCard(c, salon, r, open) {
+  const t = c.t;
+  const valid = open && r.compatible && allowed(c, r);
+  const incoming = !r.approved_at && r.target_id === salon.id;
+  const state = !valid ? t('Connection unavailable.') : r.approved_at ? t('Confirmed') : t('Awaiting approval');
+  return html`<article class="panel"><p class="eyebrow">${state}</p>
+    ${identity(t, r)}
+    ${incoming ? html`<p>${t('Check that both services include the same work. Each salon chooses its own extra care.')}</p>` : ''}
+    <div class="actions">
+      ${valid && incoming
+        ? html`<form method="post" action="${base}/${r.id}/approve"><button class="btn btn-confirm">${t('Confirm')}</button></form>`
+        : ''}
+      <form method="post" action="${base}/${r.id}/remove"><button class="btn btn-outline">${t('Remove')}</button></form>
+      ${incoming
+        ? html`<form method="post" action="${base}/${r.id}/block" data-confirm="${t('Block this salon? Its invitations are removed and it cannot invite you again until you unblock it.')}">
+          <button class="btn btn-link">${t('Block salon')}</button></form>`
+        : ''}
+    </div></article>`;
+}
+
+function blockedList(c, blocked) {
+  const t = c.t;
+  if (!blocked.length) return '';
+  return html`<section class="panel"><h2>${t('Blocked salons')}</h2><ul class="requests">${blocked.map(
+    (b) => html`<li class="request"><div class="request-top"><span>${b.name} · /s/${b.slug}</span>
+      <form method="post" action="${base}/unblock"><input type="hidden" name="salon" value="${b.source_id}">
+        <button class="btn btn-outline">${t('Unblock')}</button></form>
+    </div></li>`,
+  )}</ul></section>`;
+}
+
+async function overview(c, salon, error = '') {
+  const t = c.t;
+  await expireForSalon(c.db, salon, c.now);
+  const services = await listServices(c.db, salon.id, { activeOnly: true });
+  const { results: rows } = await c.db
+    .prepare(
+      `SELECT r.*, EXISTS (${matchingRoutes} AND n.id = r.id) AS compatible,
+         b.billing_status, b.billing_period_end, b.trial_ends_at, b.is_demo
+       FROM routes r JOIN salons b ON b.id = CASE WHEN r.source_id = ? THEN r.target_id ELSE r.source_id END
+       WHERE (r.source_id = ? OR r.target_id = ?) AND (r.approved_at IS NOT NULL OR r.expires_at > ?)
+       ORDER BY r.approved_at IS NOT NULL, r.id DESC`,
+    )
+    .bind(salon.id, salon.id, salon.id, c.now.toISOString())
+    .all();
+  const { results: blocked } = await c.db
+    .prepare('SELECT k.source_id, s.name, s.slug FROM route_blocks k JOIN salons s ON s.id = k.source_id WHERE k.target_id = ? ORDER BY k.created_at DESC')
+    .bind(salon.id)
+    .all();
+  const open = allowed(c, salon);
+  const flash = error ? notice('error', error) : c.url.searchParams.has('ok') ? notice('ok', t('Settings saved.')) : '';
+  const body = html`<div class="page-head"><div><span class="eyebrow">Reflow / Relay / Nexus</span><h1>${t('Connections')}</h1></div>
+      <a class="btn btn-outline" href="/s/${salon.slug}">/s/${salon.slug} ↗</a></div>
+    ${flash}
+    <p class="lead">${t('Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.')}</p>
+    <section class="panel"><h2>${t('Invite a salon')}</h2>
+      <p>${t('Relay matches price and duration. Nexus can offer a longer service or a lower listed price. Verify the work, currency and time zone.')}</p>
+      <p class="small muted">${t('Up to three destinations per service and ten unanswered invitations at a time. Invitations expire after seven days. Either owner can disconnect without canceling existing appointments.')}</p>
+      ${inviteForm(c, salon, services)}
+    </section>
+    <div class="net-grid">${rows.map((r) => connectionCard(c, salon, r, open))}</div>
+    ${blockedList(c, blocked)}
+    ${await partnerPanel(c, salon)}
+    ${await performance(c, salon)}`;
+  return render(c, body, error ? 409 : 200);
+}
+
+/** Runs the statements with their audit event; the last statement must change exactly one row. */
+async function change(c, salon, type, payload, statements) {
+  const results = await writeWithEvent(c.db, salon.id, type, payload, () => statements, { condition: 'changes() = 1', at: () => c.now });
+  const decisive = results.at(-2); // the last statement before the audit event
+  if (decisive.meta.changes !== 1) return overview(c, salon, c.t(REFUSED));
+  return redirect(base + '?ok=saved');
+}
+
+/** The insert that creates an invitation only while every limit and block allows it. */
+function invitationInsert(c, terms, now) {
+  const values = [...Object.values(terms), now, new Date(c.now.getTime() + INVITATION_DAYS * 86400000).toISOString()];
+  // Column names come only from the fixed terms object built in invite().
+  return c.db
+    .prepare(
+      `INSERT OR IGNORE INTO routes (${Object.keys(terms).join(', ')}, created_at, expires_at)
+       SELECT ${values.map(() => '?').join(', ')}
+        WHERE (SELECT COUNT(*) FROM routes WHERE source_service = ?) < ?
+          AND (SELECT COUNT(*) FROM routes WHERE target_id = ? AND approved_at IS NOT NULL) < ?
+          AND (SELECT COUNT(*) FROM routes WHERE source_id = ? AND approved_at IS NULL) < ?
+          AND (SELECT COUNT(*) FROM routes WHERE source_id = ? AND target_id = ? AND approved_at IS NULL) < ?
+          AND NOT EXISTS (SELECT 1 FROM route_blocks WHERE target_id = ? AND source_id = ?)
+          AND EXISTS (SELECT 1 FROM services WHERE id = ? AND salon_id = ?)
+          AND EXISTS (SELECT 1 FROM services WHERE id = ? AND salon_id = ?)`,
+    )
+    .bind(
+      ...values,
+      terms.source_service, LIMITS.destinationsPerService,
+      terms.target_id, LIMITS.approvedPerDestination,
+      terms.source_id, LIMITS.waitingPerSender,
+      terms.source_id, terms.target_id, LIMITS.waitingPerPair,
+      terms.target_id, terms.source_id,
+      terms.source_service, terms.source_id,
+      terms.target_service, terms.target_id,
+    );
+}
+
+async function invite(c, salon) {
+  if (!allowed(c, salon)) throw new HttpError(403, 'Connection unavailable.');
+  if (!(await hit(c.db, 'invite-route:' + salon.id, 60, 3600, nowSec(c)))) throw new HttpError(429, 'Too many attempts. Please try again in an hour.');
+  const form = await readForm(c.request);
+  const channel = form.get('channel');
+  if (!['relay', 'nexus'].includes(channel)) throw new HttpError(400, 'Choose a valid option.');
+  const service = await getService(c.db, salon.id, toId(form.get('service')));
+  const target = await salonBySlug(c.db, String(form.get('peer') || '').trim().toLowerCase());
+  if (!allowed(c, target) || !service?.active || !salon.address || !target.address) return overview(c, salon, c.t(REFUSED));
+  const fee = channel === 'nexus' ? Number(form.get('fee') ?? 5) : 0;
+  if (channel === 'nexus' && (!Number.isInteger(fee) || fee < 1 || fee > 25)) return overview(c, salon, c.t(REFUSED));
+  // Only the two owners can assert equivalence. Never infer it from cost.
+  const candidates = (await listServices(c.db, target.id, { activeOnly: true }))
+    .filter(item => channel === 'nexus'
+      ? partnerTerms(salon, service, target, item) && referralFee(item.price_cents, fee, salon.currency) > 0
+      : sameTerms(salon, service, target, item));
+  if (!candidates.length) return overview(c, salon, c.t(REFUSED));
+  const exact = candidates.filter(item => item.name === service.name);
+  const chosen = form.has('target_service')
+    ? candidates.find(item => String(item.id) === form.get('target_service'))
+    : exact.length === 1 ? exact[0] : null;
+  if (!chosen) {
+    if (form.has('review') || form.has('target_service')) return overview(c, salon, c.t(REFUSED));
+    const t = c.t;
+    return render(c, html`<section class="panel">
+      <h1>${t('Review connection')}</h1>
+      <p>${salon.name} → ${target.name} · ${target.address}</p>
+      <p><strong>${service.name}</strong> · ${t.duration(service.duration_min)} · ${t.money(service.price_cents, salon.currency)}</p>
+      <p>${t('Choose only the same treatment under a different name. Check what is included before approving.')}</p>
+      <form method="post" action="${base}/invite">
+        <input type="hidden" name="service" value="${service.id}">
+        <input type="hidden" name="fee" value="${fee}"><input type="hidden" name="channel" value="${channel}"><input type="hidden" name="peer" value="${target.slug}">
+        <div class="field"><label for="dest">${target.name} · ${t('Service')}</label>
+        <select required id="dest" name="target_service"><option value="">${t('Choose a service from the list.')}</option>
+        ${candidates.map(s => html`<option value="${s.id}">${s.name} · ${t.money(s.price_cents, target.currency)} · ${t.duration(s.duration_min)} · #${s.id}</option>`)}</select></div>
+        <button class="btn btn-primary">${t('Review connection')}</button> <a href="${base}">${t('Cancel')}</a>
+      </form>
+    </section>`);
+  }
+  const terms = {
+    source_id: salon.id,
+    target_id: target.id,
+    source_service: service.id,
+    target_service: chosen.id,
+    target_service_name: chosen.name,
+    target_min: chosen.duration_min,
+    target_cents: chosen.price_cents,
+    fee_percent: fee,
+    channel,
+    service_name: service.name,
+    currency: salon.currency,
+    timezone: salon.timezone,
+    base_min: service.duration_min,
+    price_cents: service.price_cents,
+    source_slug: salon.slug,
+    target_slug: target.slug,
+    source_name: salon.name,
+    target_name: target.name,
+    source_address: salon.address,
+    target_address: target.address,
+  };
+  if (!compatible(salon, service, target, chosen, terms)) return overview(c, salon, c.t(REFUSED));
+  const review = await sha256Hex(JSON.stringify(terms));
+  if (!form.has('review')) {
+    return render(c, html`<section class="panel"><h1>${c.t('Review connection')}</h1>
+      ${identity(c.t, terms)}
+      <p>${c.t('Check that both services include the same work. Each salon chooses its own extra care.')}</p>
+      <form method="post" action="${base}/invite">
+        <input type="hidden" name="target_service" value="${chosen.id}">
+        <input type="hidden" name="review" value="${review}"><input type="hidden" name="service" value="${service.id}">
+        <input type="hidden" name="fee" value="${fee}"><input type="hidden" name="channel" value="${channel}"><input type="hidden" name="peer" value="${target.slug}">
+        <button class="btn btn-primary">${c.t('Invite a salon')}</button> <a href="${base}">${c.t('Cancel')}</a>
+      </form></section>`);
+  }
+  if (form.get('review') !== review) throw new HttpError(409, 'Connection unavailable.');
+  const now = c.now.toISOString();
+  await c.db
+    .prepare('DELETE FROM routes WHERE approved_at IS NULL AND expires_at <= ? AND (source_id = ? OR target_id = ?)')
+    .bind(now, salon.id, target.id)
+    .run();
+  return change(c, salon, 'connection.invited', { channel, service: service.id, target: target.id, target_service: chosen.id, review }, [invitationInsert(c, terms, now)]);
+}
+
+async function approve(c, salon) {
+  const id = toId(c.params.id);
+  const r = await c.db.prepare('SELECT source_id FROM routes WHERE id = ? AND target_id = ?').bind(id, salon.id).first();
+  if (!r || !allowed(c, salon) || !allowed(c, await salonById(c.db, r.source_id))) throw new HttpError(403, 'Connection unavailable.');
+  const now = c.now.toISOString();
+  const approval = c.db
+    .prepare(
+      `UPDATE routes SET approved_at = ? WHERE id = ? AND target_id = ? AND approved_at IS NULL AND expires_at > ?
+         AND id IN (${matchingRoutes} AND n.id = ?)
+         AND (SELECT COUNT(*) FROM routes WHERE target_id = ? AND approved_at IS NOT NULL) < ?`,
+    )
+    .bind(now, id, salon.id, now, id, salon.id, LIMITS.approvedPerDestination);
+  return change(c, salon, 'connection.approved', { id, target: salon.id }, [approval]);
+}
+
+async function removeConnection(c, salon) {
+  const id = toId(c.params.id);
+  const removal = c.db.prepare('DELETE FROM routes WHERE id = ? AND (source_id = ? OR target_id = ?)').bind(id, salon.id, salon.id);
+  return change(c, salon, 'connection.removed', { id }, [removal]);
+}
+
+/** The receiving owner refuses a salon: its waiting invitations go, and it cannot invite again. */
+async function block(c, salon) {
+  const id = toId(c.params.id);
+  const r = await c.db.prepare('SELECT source_id FROM routes WHERE id = ? AND target_id = ? AND approved_at IS NULL').bind(id, salon.id).first();
+  if (!r) return overview(c, salon, c.t(REFUSED));
+  return change(c, salon, 'connection.blocked', { source: r.source_id }, [
+    c.db.prepare('DELETE FROM routes WHERE target_id = ? AND source_id = ? AND approved_at IS NULL').bind(salon.id, r.source_id),
+    c.db.prepare('INSERT OR IGNORE INTO route_blocks (target_id, source_id, created_at) VALUES (?, ?, ?)').bind(salon.id, r.source_id, c.now.toISOString()),
+  ]);
+}
+
+async function unblock(c, salon) {
+  const form = await readForm(c.request);
+  const source = toId(form.get('salon'));
+  const removal = c.db.prepare('DELETE FROM route_blocks WHERE target_id = ? AND source_id = ?').bind(salon.id, source);
+  return change(c, salon, 'connection.unblocked', { source }, [removal]);
+}
+
+function registerNetwork(router) {
+  registerPartners(router);
+  router.get(base, protectedRoute(overview));
+  router.post(base + '/invite', protectedRoute(invite));
+  router.post(base + '/unblock', protectedRoute(unblock));
+  router.post(base + '/:id/approve', protectedRoute(approve));
+  router.post(base + '/:id/remove', protectedRoute(removeConnection));
+  router.post(base + '/:id/block', protectedRoute(block));
+}
+return { registerNetwork };
+})();
+
+// src/routes/team.js
+const __m60 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+// The salon team: staff invitations and removal, joining by invitation, email
+// verification and each member's own account settings.
+
+const { html } = __m19;
+const { HttpError, redirect, readForm } = __m6;
+const { appPage, sitePage, notice, formErrors } = __m20;
+const { page, toId, nowSec, protectedRoute } = __m21;
+const { FormReader } = __m24;
+const { issueAccountToken, accountToken } = __m46;
+const { createPasswordRecord, replacePassword, startSession } = __m11;
+const { verifyPassword } = __m1;
+const { writeWithEvent } = __m26;
+const { hit, limiterKey } = __m22;
+const { deliverSoon } = __m45;
+const { LOCALES, LOCALE_NAMES, isLocale } = __m18;
+
+const TEAM_LIMIT = 10;
+
+async function team(c, salon, link = '') {
+  const t = c.t;
+  const { results: users } = await c.db
+    .prepare('SELECT id, email, role FROM users WHERE salon_id = ? ORDER BY id')
+    .bind(salon.id)
+    .all();
+  const { results: invites } = await c.db
+    .prepare("SELECT token_hash, email FROM account_tokens WHERE salon_id = ? AND kind = 'invite' AND used_at IS NULL AND expires_at > ?")
+    .bind(salon.id, nowSec(c))
+    .all();
+  const body = html`<h1>${t('Team')}</h1>
+    <p class="lead">${t('Staff can manage appointments and blocked times. Billing, exports and business settings stay with the owner.')}</p>
+    ${link
+      ? html`<div class="notice notice-ok"><p>${t('Invitation ready. Send this private link to your colleague.')}</p>
+        <input aria-label="${t('Invitation link')}" value="${link}" readonly></div>`
+      : ''}
+    <section class="panel"><h2>${t('Invite a colleague')}</h2>
+      <form method="post" action="/app/team">
+        <div class="field"><label for="email">${t('Email')}</label><input id="email" name="email" type="email" maxlength="254" required></div>
+        <button class="btn btn-primary">${t('Invite a colleague')}</button>
+      </form>
+    </section>
+    <ul class="requests">${users.map(
+      (u) => html`<li class="request"><div class="request-top">
+        <span>${u.email} · ${u.role === 'owner' ? t('Owner') : t('Staff')}</span>
+        ${u.role === 'staff'
+          ? html`<form method="post" action="/app/team/${u.id}/remove" data-confirm="${t('Remove this colleague?')}">
+            <button class="btn btn-outline">${t('Remove')}</button></form>`
+          : ''}
+      </div></li>`,
+    )}</ul>
+    ${invites.length
+      ? html`<h2>${t('Pending invitations')}</h2><ul class="requests">${invites.map(
+        (i) => html`<li class="request"><div class="request-top"><span>${i.email}</span>
+          <form method="post" action="/app/team/revoke"><input type="hidden" name="token" value="${i.token_hash}">
+            <button class="btn btn-outline">${t('Remove')}</button></form>
+        </div></li>`,
+      )}</ul>`
+      : ''}`;
+  return page(appPage(c, { title: t('Team'), current: '/app/team', body }));
+}
+
+async function invite(c, salon) {
+  if (salon.is_demo) throw new HttpError(403, 'This action is not available in the demo.');
+  if (!(await hit(c.db, `team-invite:${salon.id}`, 10, 3600, nowSec(c)))) throw new HttpError(429, 'Too many attempts. Please try again in an hour.');
+  const f = new FormReader(await readForm(c.request), c.t);
+  const email = f.email('email');
+  if (!f.ok) throw new HttpError(400, 'Enter a valid email address.');
+  const { n } = await c.db.prepare('SELECT COUNT(*) AS n FROM users WHERE salon_id = ?').bind(salon.id).first();
+  const exists = await c.db.prepare('SELECT 1 AS ok FROM users WHERE email = ?').bind(email).first();
+  if (n >= TEAM_LIMIT || exists) throw new HttpError(409, 'This email is already registered or the team is full.');
+  const link = await issueAccountToken(c, { salon_id: salon.id, email, locale: c.locale }, 'invite');
+  deliverSoon(c);
+  return team(c, salon, link);
+}
+
+async function remove(c, salon) {
+  const id = toId(c.params.id);
+  await writeWithEvent(
+    c.db,
+    salon.id,
+    'team.removed',
+    { id },
+    () => [c.db.prepare("DELETE FROM users WHERE id = ? AND salon_id = ? AND role = 'staff'").bind(id, salon.id)],
+    { condition: 'changes() = 1', at: () => c.now },
+  );
+  return redirect('/app/team');
+}
+
+async function revoke(c, salon) {
+  const form = await readForm(c.request);
+  await c.db
+    .prepare("DELETE FROM account_tokens WHERE token_hash = ? AND salon_id = ? AND kind = 'invite'")
+    .bind(form.get('token') || '', salon.id)
+    .run();
+  return redirect('/app/team');
+}
+
+/** Creates the staff account in one statement with the invitation's single use. */
+async function acceptInvitation(c, token, pw) {
+  const stamp = c.now.toISOString();
+  const result = await writeWithEvent(
+    c.db,
+    token.salon_id,
+    'team.joined',
+    {},
+    () => [
+      c.db
+        .prepare(
+          `INSERT INTO users (salon_id, email, pass_hash, pass_salt, pass_iter, pass_peppered, created_at, locale, role, email_verified_at)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'staff', ?
+            WHERE EXISTS (SELECT 1 FROM account_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?)
+              AND (SELECT COUNT(*) FROM users WHERE salon_id = ?) < ${TEAM_LIMIT}`,
+        )
+        .bind(token.salon_id, token.email, pw.pass_hash, pw.pass_salt, pw.pass_iter, pw.pass_peppered, stamp, c.locale, stamp, token.token_hash, nowSec(c), token.salon_id),
+      c.db.prepare('UPDATE account_tokens SET used_at = ? WHERE token_hash = ? AND changes() = 1').bind(nowSec(c), token.token_hash),
+    ],
+    { condition: 'changes() = 1', at: () => c.now },
+  );
+  if (result[0].meta.changes !== 1) throw new Error('Used invitation');
+}
+
+async function join(c) {
+  const token = await accountToken(c, 'invite');
+  if (!token) throw new HttpError(410, 'This request link is not valid.');
+  const t = c.t;
+  let errors = {};
+  if (c.request.method === 'POST') {
+    if (!(await hit(c.db, await limiterKey('join', c.ip), 10, 3600, nowSec(c)))) throw new HttpError(429, 'Too many attempts. Please try again in an hour.');
+    const f = new FormReader(await readForm(c.request), c.t);
+    const password = f.password('password');
+    errors = f.errors;
+    if (f.ok) {
+      const pw = await createPasswordRecord(password, c.config.pbkdf2Iterations, c.config.authPepper);
+      try {
+        await acceptInvitation(c, token, pw);
+      } catch {
+        throw new HttpError(409, 'This email is already registered or the team is full.');
+      }
+      const user = await c.db.prepare('SELECT id FROM users WHERE email = ? AND salon_id = ?').bind(token.email, token.salon_id).first();
+      const cookie = await startSession(c.db, user.id, { secure: c.secure, now: c.now });
+      return redirect('/app', { cookies: [cookie] });
+    }
+  }
+  const body = html`<section class="wrap narrow section"><h1>${t('Join the salon team')}</h1><p>${token.email}</p>
+    ${formErrors(c, errors)}
+    <form method="post" action="/join/${c.params.token}">
+      <div class="field"><label for="password">${t('New password')}</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="200" required></div>
+      <button class="btn btn-primary">${t('Create account')}</button>
+    </form></section>`;
+  return page(sitePage(c, { title: t('Join the salon team'), bare: true, body }), Object.keys(errors).length ? 400 : 200);
+}
+
+async function verifyPage(c) {
+  const user = await c.getUser();
+  if (!user) return redirect('/login');
+  c.useLocale(user.locale);
+  if (user.email_verified_at || user.salon.is_demo) return redirect('/app');
+  if (c.request.method === 'POST' && c.mail.provider && (await hit(c.db, `verify:${user.id}`, 3, 3600, nowSec(c)))) {
+    await issueAccountToken(c, { id: user.id, salon_id: user.salon.id, email: user.email, locale: user.locale }, 'verify');
+    deliverSoon(c);
+  }
+  const t = c.t;
+  const body = html`<section class="wrap narrow section"><h1>${t('Verify your email')}</h1>
+    <p>${t('Check your inbox and confirm your email before opening your dashboard.')}</p><p>${user.email}</p>
+    ${c.request.method === 'POST' ? notice('info', t('Check your inbox.')) : ''}
+    <form method="post" action="/verify"><button class="btn btn-primary">${t('Resend email')}</button></form>
+    <form method="post" action="/logout"><button class="btn btn-link">${t('Log out')}</button></form></section>`;
+  return page(sitePage(c, { title: t('Verify your email'), bare: true, body }));
+}
+
+async function verifyToken(c) {
+  const token = await accountToken(c, 'verify');
+  if (!token) throw new HttpError(410, 'This request link is not valid.');
+  if (c.request.method === 'POST') {
+    const result = await c.db.batch([
+      c.db
+        .prepare(
+          `UPDATE users SET email_verified_at = ? WHERE id = ? AND email = ?
+             AND EXISTS (SELECT 1 FROM account_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?)`,
+        )
+        .bind(c.now.toISOString(), token.user_id, token.email, token.token_hash, nowSec(c)),
+      c.db.prepare('UPDATE account_tokens SET used_at = ? WHERE token_hash = ? AND changes() = 1').bind(nowSec(c), token.token_hash),
+    ]);
+    if (!result[0].meta.changes) throw new HttpError(410, 'This request link is not valid.');
+    return redirect('/app');
+  }
+  const t = c.t;
+  const body = html`<section class="wrap narrow section"><h1>${t('Verify your email')}</h1><p>${token.email}</p>
+    <form method="post" action="/verify/${c.params.token}"><button class="btn btn-primary">${t('Verify your email')}</button></form></section>`;
+  return page(sitePage(c, { title: t('Verify your email'), bare: true, body }));
+}
+
+async function saveMember(c, user, locale, notify) {
+  await c.db.prepare('UPDATE users SET locale = ?, notify_email = ? WHERE id = ?').bind(locale, notify ? 1 : 0, user.id).run();
+}
+
+async function account(c, salon) {
+  const t = c.t;
+  if (c.request.method === 'POST') {
+    if (!(await hit(c.db, `account:${c.user.id}`, 10, 3600, nowSec(c)))) throw new HttpError(429, 'Too many attempts. Please try again in an hour.');
+    const f = new FormReader(await readForm(c.request), t);
+    const locale = f.raw('locale');
+    if (!isLocale(locale)) throw new HttpError(400, 'Choose a language from the list.');
+    if (!f.raw('password')) {
+      await saveMember(c, c.user, locale, f.checkbox('notify'));
+      return redirect('/app/account?ok=saved');
+    }
+    const user = await c.db.prepare('SELECT * FROM users WHERE id = ?').bind(c.user.id).first();
+    if (salon.is_demo || !(await verifyPassword(f.raw('current'), user, c.config.authPepper))) throw new HttpError(400, 'That is not your current password.');
+    const password = f.password('password');
+    if (!f.ok) throw new HttpError(400, 'Choose a valid option.');
+    const pw = await createPasswordRecord(password, c.config.pbkdf2Iterations, c.config.authPepper);
+    if (!(await replacePassword(c.db, user, pw))) throw new HttpError(409, 'That is not your current password.');
+    await saveMember(c, user, locale, f.checkbox('notify'));
+    const cookie = await startSession(c.db, user.id, { secure: c.secure, now: c.now });
+    return redirect('/app/account?ok=saved', { cookies: [cookie] });
+  }
+  const body = html`<h1>${t('My account')}</h1><p>${c.user.email}</p>
+    ${c.url.searchParams.has('ok') ? notice('ok', t('Settings saved.')) : ''}
+    <form class="panel" method="post" action="/app/account">
+      <div class="field"><label for="locale">${t('Language')}</label><select id="locale" name="locale">${LOCALES.map(
+        (l) => html`<option value="${l}"${l === c.locale ? html` selected` : ''}>${LOCALE_NAMES[l]}</option>`,
+      )}</select></div>
+      <label class="check"><input type="checkbox" name="notify"${c.user.notify_email ? html` checked` : ''}> ${t('Email notifications')}</label>
+      <div class="field"><label for="current">${t('Current password')}</label>
+        <input id="current" name="current" type="password" autocomplete="current-password" maxlength="200"></div>
+      <div class="field"><label for="password">${t('New password')} ${t('(optional)')}</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="200"></div>
+      <button class="btn btn-primary">${t('Save')}</button>
+    </form>`;
+  return page(appPage(c, { title: t('My account'), current: '/app/account', body }));
+}
+
+function registerTeam(r) {
+  r.get('/app/team', protectedRoute(team));
+  r.post('/app/team', protectedRoute(invite));
+  r.post('/app/team/:id/remove', protectedRoute(remove));
+  r.post('/app/team/revoke', protectedRoute(revoke));
+  r.get('/join/:token', join);
+  r.post('/join/:token', join);
+  r.get('/verify', verifyPage);
+  r.post('/verify', verifyPage);
+  r.get('/verify/:token', verifyToken);
+  r.post('/verify/:token', verifyToken);
+  r.get('/app/account', protectedRoute(account, { staff: true }));
+  r.post('/app/account', protectedRoute(account, { staff: true }));
+}
+return { registerTeam };
+})();
+
+// src/lifecycle.js
+const __m61 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { reconcileCalendar } = __m23;
+const { writeWithEvent } = __m26;
 const { randomToken } = __m1;
 const { localToUtc } = __m9;
-const { notifyCancellation } = __m24;
+const { notifyCancellation } = __m31;
 const { requestById } = __m10;
 
 async function recordOutcome(c, salon, request, outcome, actor = 'salon') {
-  if (!['canceled', 'completed', 'no_show'].includes(outcome) || request.kind !== 'offer' || request.outcome) return false;
+  if (!['canceled', 'completed', 'no_show'].includes(outcome) || (request.kind !== 'offer' && outcome !== 'canceled') || request.outcome) return false;
+  if (outcome === 'canceled' && request.kind === 'offer' && localToUtc(request.slot_date, request.start_min, salon.timezone) <= c.now) return false;
   if (outcome !== 'canceled' && (request.status !== 'confirmed' || localToUtc(request.slot_date, request.end_min, salon.timezone) > c.now)) return false;
   const marker = randomToken(12);
   const result = await writeWithEvent(c.db, salon.id, `request.${outcome}`, { ref: request.ref, actor }, () => [
@@ -11147,7 +13650,8 @@ async function recordOutcome(c, salon, request, outcome, actor = 'salon') {
       WHERE id = ? AND salon_id = ? AND revision = ? AND outcome IS NULL AND status IN ('pending', 'confirmed')`)
       .bind(outcome, c.now.toISOString(), outcome === 'canceled' ? actor : null, marker, c.now.toISOString(), outcome, request.id, salon.id, request.revision),
   ], { condition: 'EXISTS (SELECT 1 FROM requests WHERE id = ? AND decision_ref = ?)', conditionParams: [request.id, marker], at: () => c.now });
-  if (result[0].meta.changes && outcome === 'canceled') {
+  if (request.kind === 'offer' && result[0].meta.changes && outcome === 'canceled') {
+    if (salon.calendar_bound) await reconcileCalendar(c, salon.id);
     const fresh = await requestById(c.db, salon.id, request.id);
     await notifyCancellation({ db: c.db, mail: c.mail, now: c.now, origin: c.url.origin }, salon, fresh);
   }
@@ -11157,54 +13661,56 @@ return { recordOutcome };
 })();
 
 // src/routes/operations.js
-const __m54 = (() => {
+const __m62 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+const { denied, contactKey } = __m27;
+const { reconcileCalendar } = __m23;
+const { CONSENT_VERSION, RETENTION_DAYS } = __m0;
+const { bump } = __m33;
 const { html } = __m19;
 const { HttpError, readForm, redirect } = __m6;
 const { appPage, publicPage, notice, formErrors } = __m20;
-const { FormReader } = __m21;
+const { FormReader } = __m24;
 const { localNow, addDays, parseTime, localToUtc } = __m9;
 const { requestById, requestsWhere, parseUpgrades, getService, salonById, requestByToken } = __m10;
-const { requireUser, page, toId, nowSec } = __m39;
-const { writeWithEvent } = __m22;
-const { availabilityGuard, canClientCancel } = __m27;
-const { recordOutcome } = __m53;
-const { offersFor, deliverSoon } = __m40;
-const { findQuotedOffer, quotedKey } = __m28;
+const { protectedRoute, page, toId, nowSec } = __m21;
+const { writeWithEvent } = __m26;
+const { availabilityGuard, canClientCancel, holdDeadline } = __m25;
+const { recordOutcome } = __m61;
+const { offersFor, deliverSoon } = __m45;
+const { preferences, searchBox, searchFields } = __m35;
+const { findQuotedOffer, quotedKey, termsGuard } = __m36;
 const { hasAccess } = __m2;
-const { notifyNewRequest } = __m24;
+const { notifyNewRequest } = __m31;
 const { randomToken } = __m1;
-const { expireForSalon } = __m25;
-const { hit, limiterKey } = __m23;
-
-function protectedRoute(handler, ownerOnly = false) {
-  return async (c) => {
-    const { user, response } = await requireUser(c);
-    if (response) return response;
-    c.user = user;
-    c.useLocale(user.locale);
-    if (ownerOnly && user.role !== 'owner') throw new HttpError(403, 'Only the owner can change these settings.');
-    return handler(c, user.salon);
-  };
-}
+const { expireForSalon } = __m32;
+const { hit, limiterKey } = __m22;
 
 function outcomeLabel(t, r) {
   if (r.outcome === 'completed') return t('Completed');
   if (r.outcome === 'no_show') return t('No-show');
   if (r.outcome === 'canceled') return t('Canceled');
+  if (r.status === 'declined') return t('Declined');
+  if (r.status === 'expired') return t('Expired');
   return r.status === 'confirmed' ? t('Confirmed') : r.status === 'pending' ? t('Waiting for you') : t('Closed');
 }
 
 async function appointments(c, salon) {
   await expireForSalon(c.db, salon, c.now);
   const t = c.t;
-  const today = localNow(salon.timezone, c.now).date;
   const query = String(c.url.searchParams.get('q') || '').trim().slice(0, 80);
   const filter = ['all', 'pending', 'confirmed', 'completed', 'no_show', 'canceled'].includes(c.url.searchParams.get('filter')) ? c.url.searchParams.get('filter') : 'all';
   const conditions = ["kind = 'offer'"];
   const params = [];
-  if (filter !== 'all') { conditions.push(['pending', 'confirmed'].includes(filter) ? 'status = ? AND outcome IS NULL' : 'outcome = ?'); params.push(filter); }
-  if (query) { conditions.push("(client_name LIKE ? ESCAPE '\\' OR client_contact LIKE ? ESCAPE '\\' OR ref LIKE ? ESCAPE '\\')"); const escaped = '%' + query.replace(/[\\%_]/g, '\\$&') + '%'; params.push(escaped, escaped, escaped); }
+  if (filter !== 'all') {
+    conditions.push(['pending', 'confirmed'].includes(filter) ? 'status = ? AND outcome IS NULL' : 'outcome = ?');
+    params.push(filter);
+  }
+  if (query) {
+    conditions.push("(client_name LIKE ? ESCAPE '\\' OR client_contact LIKE ? ESCAPE '\\' OR ref LIKE ? ESCAPE '\\')");
+    const escaped = '%' + query.replace(/[\\%_]/g, '\\$&') + '%';
+    params.push(escaped, escaped, escaped);
+  }
   const offset = Math.max(0, Math.min(100000, Number.parseInt(c.url.searchParams.get('offset'), 10) || 0));
   const rows = await requestsWhere(c.db, salon.id, conditions.join(' AND '), params, { order: 'slot_date DESC, start_min DESC, id DESC', limit: 51, offset });
   const labels = [['all', t('All')], ['pending', t('Waiting for you')], ['confirmed', t('Confirmed')], ['completed', t('Completed')], ['no_show', t('No-show')], ['canceled', t('Canceled')]];
@@ -11213,14 +13719,14 @@ async function appointments(c, salon) {
     <div class="page-head"><h1>${t('Appointments')}</h1><a class="btn btn-outline" href="/app/availability">${t('Block time')}</a></div>
     ${c.url.searchParams.has('ok') ? notice('ok', t('Settings saved.')) : ''}
     <form class="panel row row-3" method="get"><div class="field"><label for="q">${t('Search')}</label><input id="q" name="q" value="${query}" maxlength="80" type="search"></div>
-    <div class="field"><label for="filter">${t('Status')}</label><select id="filter" name="filter">${labels.map(([value,label]) => html`<option value="${value}"${value === filter ? html` selected` : ''}>${label}</option>`)}</select></div>
+    <div class="field"><label for="filter">${t('Status')}</label><select id="filter" name="filter">${labels.map(([value, label]) => html`<option value="${value}"${value === filter ? html` selected` : ''}>${label}</option>`)}</select></div>
     <div class="field"><button class="btn btn-primary" type="submit">${t('Search')}</button></div></form>
-    ${!rows.length ? html`<p class="empty">${t('No appointments found.')}</p>` : html`<ul class="requests">${rows.slice(0,50).map((r) => html`<li class="request">
+    ${!rows.length ? html`<p class="empty">${t('No appointments found.')}</p>` : html`<ul class="requests">${rows.slice(0, 50).map((r) => html`<li class="request">
       <div class="request-top"><strong>${t.date(r.slot_date)} · ${t.timeRange(r.start_min, r.end_min)}</strong><span class="badge">${outcomeLabel(t, r)}</span></div>
-      <p>${r.service_name} · ${t.money(r.price_cents, r.currency)}</p><p>${r.client_name || t('Details erased')} · ${r.client_contact || ''}</p><p class="small muted">${r.ref}</p>
+      <p>${[r.service_name, ...parseUpgrades(r.upgrades_json).map(u => u.name)].join(' + ')} · ${t.money(r.price_cents, r.currency)}</p><p>${r.client_name || t('Details erased')} · ${r.client_contact || ''}</p><p class="small muted">${r.ref}</p>
       ${!r.outcome && r.status === 'confirmed' ? html`<div class="actions">
-        ${localToUtc(r.slot_date, r.end_min, salon.timezone) <= c.now ? html`<form method="post" action="/app/appointments/${r.id}/completed"><button class="btn btn-confirm">${t('Mark completed')}</button></form><form method="post" action="/app/appointments/${r.id}/no_show"><button class="btn btn-outline">${t('No-show')}</button></form>` : ''}
-        ${r.slot_date >= today ? html`<form method="post" action="/app/appointments/${r.id}/canceled" data-confirm="${t('Cancel this appointment?')}"><button class="btn btn-outline">${t('Cancel appointment')}</button></form>` : ''}
+        ${localToUtc(r.slot_date, r.end_min, salon.timezone) <= c.now ? html`<form method="post" action="/app/appointments/${r.id}/completed"><input type="hidden" name="revision" value="${r.revision}"><button class="btn btn-confirm">${t('Mark completed')}</button></form><form method="post" action="/app/appointments/${r.id}/no_show"><input type="hidden" name="revision" value="${r.revision}"><button class="btn btn-outline">${t('No-show')}</button></form>` : ''}
+        ${localToUtc(r.slot_date, r.start_min, salon.timezone) > c.now ? html`<form method="post" action="/app/appointments/${r.id}/canceled" data-confirm="${t('Cancel this appointment?')}"><input type="hidden" name="revision" value="${r.revision}"><button class="btn btn-outline">${t('Cancel appointment')}</button></form>` : ''}
       </div>` : ''}
     </li>`)}</ul>`}
     ${offset > 0 ? html`<a class="btn btn-outline" href="/app/appointments?${new URLSearchParams({ q: query, filter, offset: String(Math.max(0, offset - 50)) })}">${t('Previous')}</a>` : ''}
@@ -11231,6 +13737,9 @@ async function appointments(c, salon) {
 async function outcome(c, salon) {
   const request = await requestById(c.db, salon.id, toId(c.params.id));
   if (!request) throw new HttpError(404, 'That request does not exist.');
+  if (request.kind !== 'offer') throw new HttpError(409, 'That action does not apply to this request.');
+  const revision = (await readForm(c.request)).get('revision');
+  if (revision !== null && revision !== String(request.revision)) throw new HttpError(409, 'Already changed');
   if (!(await recordOutcome(c, salon, request, c.params.outcome))) throw new HttpError(409, 'That action does not apply to this request.');
   deliverSoon(c);
   return redirect('/app/appointments?ok=saved');
@@ -11244,13 +13753,13 @@ async function availability(c, salon, errors = {}) {
     <h1>${t('Availability')}</h1><p class="lead">${t('Block holidays, breaks and appointments from your other booking system.')}</p>
     ${c.url.searchParams.has('ok') ? notice('ok', t('Settings saved.')) : ''}
     <section class="panel"><h2>${t('Block time')}</h2>${formErrors(c, errors)}<form method="post" action="/app/availability">
-      <div class="row row-3"><div class="field"><label for="date">${t('Date')}</label><input id="date" name="date" type="date" min="${today}" max="${addDays(today,365)}" value="${today}" required></div>
+      <div class="row row-3"><div class="field"><label for="date">${t('Date')}</label><input id="date" name="date" type="date" min="${today}" max="${addDays(today, 365)}" value="${today}" required></div>
       <div class="field"><label for="start">${t('From')}</label><input id="start" name="start" type="time" value="09:00" required></div><div class="field"><label for="end">${t('Until')}</label><input id="end" name="end" type="time" value="18:00" required></div></div>
       <div class="row row-2"><div class="field"><label for="capacity">${t('Chairs')}</label><input id="capacity" name="capacity" type="number" min="1" max="50" value="1" required></div>
       <div class="field"><label for="reason">${t('Note')} ${t('(optional)')}</label><input id="reason" name="reason" maxlength="80"></div></div>
       <label class="check"><input type="checkbox" name="all" value="on"> ${t('Close the whole day')}</label><button class="btn btn-primary">${t('Block time')}</button>
     </form></section>
-    ${blocks.length ? html`<section class="table-wrap" tabindex="0" aria-label="${t('Availability')}"><table class="list"><thead><tr><th>${t('Date')}</th><th>${t('Hours')}</th><th>${t('Chairs')}</th><th>${t('Note')}</th><th>${t('Remove')}</th></tr></thead><tbody>${blocks.map((b) => html`<tr><td>${t.date(b.slot_date)}</td><td>${t.timeRange(b.start_min,b.end_min)}</td><td>${b.capacity}</td><td>${b.reason}</td><td><form method="post" action="/app/availability/${b.id}/delete"><button class="btn btn-link">${t('Remove')}</button></form></td></tr>`)}</tbody></table></section>` : html`<p class="empty">${t('No blocked times.')}</p>`}
+    ${blocks.length ? html`<section class="table-wrap" tabindex="0" aria-label="${t('Availability')}"><table class="list"><thead><tr><th>${t('Date')}</th><th>${t('Hours')}</th><th>${t('Chairs')}</th><th>${t('Note')}</th><th>${t('Remove')}</th></tr></thead><tbody>${blocks.map((b) => html`<tr><td>${t.date(b.slot_date)}</td><td>${t.timeRange(b.start_min, b.end_min)}</td><td>${b.capacity}</td><td>${b.reason}</td><td><form method="post" action="/app/availability/${b.id}/delete"><button class="btn btn-link">${t('Remove')}</button></form></td></tr>`)}</tbody></table></section>` : html`<p class="empty">${t('No blocked times.')}</p>`}
   ` }), Object.keys(errors).length ? 400 : 200);
 }
 
@@ -11258,7 +13767,7 @@ async function blockTime(c, salon) {
   const f = new FormReader(await readForm(c.request), c.t);
   const date = f.raw('date');
   const today = localNow(salon.timezone, c.now).date;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10) !== date || date < today || date > addDays(today,365)) f.fail('date', c.t('Choose a valid option.'));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date || date < today || date > addDays(today, 365)) f.fail('date', c.t('Choose a valid option.'));
   const all = f.checkbox('all');
   const start = all ? 0 : parseTime(f.raw('start'));
   const end = all ? 1440 : parseTime(f.raw('end'));
@@ -11298,6 +13807,8 @@ async function clientRequest(c) {
 
 async function cancel(c) {
   const { r, salon } = await clientRequest(c);
+  const revision = (await readForm(c.request)).get('revision');
+  if (revision !== null && revision !== String(r.revision)) throw new HttpError(409, 'Already changed');
   if (!await recordOutcome(c, salon, r, 'canceled', 'client')) throw new HttpError(409, 'That request was already answered.');
   deliverSoon(c);
   return redirect(`/r/${r.token}`);
@@ -11305,210 +13816,146 @@ async function cancel(c) {
 
 async function reschedule(c) {
   const { r, salon } = await clientRequest(c);
-  if (r.kind !== 'offer' || !hasAccess(salon, c.billing, c.now)) throw new HttpError(409, 'Please contact the salon to change this appointment.');
+  const recovering = r.kind === 'waitlist';
+  if (r.pass_digest) {
+    c.visitPass = await c.db.prepare('SELECT * FROM rescue_passes WHERE digest = ? AND destination = ? AND used_at IS NOT NULL')
+      .bind(r.pass_digest, salon.id).first();
+  }
+  if (recovering && !salon.is_demo && (!c.visitPass || c.visitPass.service_id !== r.service_id ||
+      c.visitPass.contact_key !== await contactKey(c, r.client_contact))) throw denied();
+  if (r.erased_at || !hasAccess(salon, c.billing, c.now)) throw new HttpError(409, 'Please contact the salon to change this appointment.');
   const service = await getService(c.db, salon.id, r.service_id);
   if (!service?.active) throw new HttpError(409, 'Please contact the salon to change this appointment.');
-  const result = await offersFor(c, salon, service, r.id);
+  if (!recovering && (service.price_cents !== r.price_cents || service.duration_min !== r.base_min ||
+      salon.currency !== r.currency || service.name !== r.service_name)) {
+    throw new HttpError(409, 'Please contact the salon to change this appointment.');
+  }
+  const form = c.request.method === 'POST' ? await readForm(c.request) : c.url.searchParams;
+  const prefs = preferences(c, salon, form);
+  const result = await offersFor(c, salon, service, { exclude: r, prefs });
   const t = c.t;
-  if (c.request.method === 'GET') return page(publicPage(c, salon, { title: t('Change appointment'), body: html`
-    <header class="salon-head"><p>${salon.name}</p><h1>${t('Change appointment')}</h1><p>${t('Your current appointment stays reserved until you choose a new time. The salon must confirm the change.')}</p></header>
-    <form method="post" action="/r/${r.token}/reschedule"><fieldset class="offers"><legend>${t('Available upgraded times')}</legend>
-    ${(result.offers || []).map((o) => html`<label class="offer"><input type="radio" name="offer" value="${quotedKey(o)}" required><span>${t.date(o.slot_date)} · ${t.timeRange(o.start_min,o.end_min)}<br>${o.service_name} · ${t.money(o.price_cents,salon.currency)}<br>${o.upgrades.map((u) => u.name).join(', ')}</span></label>`)}</fieldset>
-    ${result.offers?.length ? html`<button class="btn btn-primary">${t('Change appointment')}</button>` : html`<p>${t('No appointments found.')}</p>`}</form><p><a href="/r/${r.token}">${t('See your request')}</a></p>` }));
-  const form = await readForm(c.request);
+  const title = recovering ? t('Available upgraded times') : t('Change appointment');
+  if (c.request.method === 'GET') return page(publicPage(c, salon, { title, body: html`
+    <header class="salon-head"><p>${salon.name}</p><h1>${title}</h1><p>${recovering ? t('Send a request to leave the waitlist. The salon still needs to confirm.') : t('Sending a change releases your old time immediately. The new time needs confirmation.')}</p></header>
+    <p>${salon.address || ''}</p><p class="small muted">${t('Held for up to {hours} hours or until the start, whichever comes first. After confirmation, allow {minutes} minutes for changes or cancellations.', { hours: salon.hold_hours, minutes: salon.cancel_notice_min })}</p>
+    ${searchBox(c, salon, service, prefs, null, `/r/${r.token}/reschedule`)}
+    <form method="post" action="/r/${r.token}/reschedule">${searchFields({ prefs })}<fieldset class="offers"><legend>${t('Available upgraded times')}</legend>
+    ${(result.offers || []).map((o) => html`<label class="offer"><input type="radio" name="offer" value="${quotedKey(o)}" required><span>${t.date(o.slot_date)} · ${t.timeRange(o.start_min, o.end_min)}<br>${o.service_name} · ${t.money(o.price_cents, salon.currency)}<br>${o.upgrades.map((u) => u.name).join(', ')} · ${t('{total} instead of {base}', { total: t.duration(o.total_min), base: t.duration(o.base_min) })}</span></label>`)}</fieldset>
+    ${result.offers.length ? html`${recovering ? html`<label class="check"><input type="checkbox" name="consent" required>
+      <span>${t('{salon} may contact me about this request. My details are deleted {days} days after the appointment. {privacy}',
+        { salon: salon.name, days: RETENTION_DAYS, privacy: '' })} <a href="${c.link('/privacy')}">${t('Privacy notice')}</a></span></label>` : ''}
+      <button class="btn btn-primary">${recovering ? t('Send request') : title}</button>` : html`<p>${t('No appointments found.')}</p>`}</form><p><a href="/r/${r.token}">${t('See your request')}</a></p>` }));
+  if (recovering && form.get('consent') !== 'on') throw new HttpError(400, 'Please agree, so the salon can contact you about this request.');
   const offer = findQuotedOffer(result, form.get('offer'));
   if (!offer) throw new HttpError(409, 'That time was just taken or has changed. Here is what is free now.');
   const guard = availabilityGuard(salon.id, offer, c.now, r.id);
+  const terms = termsGuard(salon, service, offer);
   const marker = randomToken(12);
-  const updated = await writeWithEvent(c.db, salon.id, 'request.rescheduled', { ref: r.ref, date: offer.slot_date, start: offer.start_min }, () => [
-    c.db.prepare(`UPDATE requests SET revision = revision + 1, slot_date = ?, start_min = ?, end_min = ?, capacity = ?, service_name = ?, base_min = ?, added_min = ?, total_min = ?,
-      uplift_pct = ?, upgrades_json = ?, standard_price_cents = ?, price_cents = ?, currency = ?, status = 'pending', decision_ref = ?, decided_at = NULL, hold_expires_at = ?
+  const updated = await writeWithEvent(c.db, salon.id, recovering ? 'waitlist.recovered' : 'request.rescheduled', { ref: r.ref, date: offer.slot_date, start: offer.start_min }, () => [
+    c.db.prepare(`UPDATE requests SET
+      recovered_at = CASE WHEN kind = 'waitlist' THEN ? ELSE recovered_at END,
+      consent_at = CASE WHEN kind = 'waitlist' THEN ? ELSE consent_at END,
+      consent_version = CASE WHEN kind = 'waitlist' THEN ? ELSE consent_version END,
+      kind = 'offer', note = NULL, revision = revision + 1, slot_date = ?, start_min = ?, end_min = ?, capacity = ?, service_name = ?, base_min = ?, added_min = ?, total_min = ?,
+      uplift_pct = ?, upgrades_json = ?, standard_price_cents = ?, price_cents = ?, currency = ?, status = 'pending', decision_ref = ?, decided_at = NULL, hold_expires_at = ?, notice_min = ?
       WHERE id = ? AND salon_id = ? AND revision = ? AND status IN ('pending','confirmed') AND outcome IS NULL AND (${guard.sql})
-        AND EXISTS (SELECT 1 FROM services WHERE id = ? AND active = 1 AND price_cents = ? AND duration_min = ?)`)
-      .bind(offer.slot_date,offer.start_min,offer.end_min,offer.capacity,service.name,offer.base_min,offer.added_min,offer.total_min,offer.uplift_pct,
-        JSON.stringify(offer.upgrades),offer.standard_price_cents,offer.price_cents,salon.currency,marker,new Date(c.now.getTime()+salon.hold_hours*3600000).toISOString(),r.id,salon.id,r.revision,...guard.params,service.id,service.price_cents,service.duration_min),
+        AND (${terms.sql})`)
+      .bind(c.now.toISOString(), c.now.toISOString(), CONSENT_VERSION, offer.slot_date, offer.start_min, offer.end_min, offer.capacity, service.name, offer.base_min, offer.added_min, offer.total_min, offer.uplift_pct,
+        JSON.stringify(offer.upgrades), offer.standard_price_cents, offer.price_cents, salon.currency, marker, holdDeadline(salon, offer, c.now), salon.cancel_notice_min, r.id, salon.id, r.revision, ...guard.params, ...terms.params),
   ], { condition: 'EXISTS (SELECT 1 FROM requests WHERE id = ? AND decision_ref = ?)', conditionParams: [r.id, marker], at: () => c.now });
   if (!updated[0].meta.changes) throw new HttpError(409, 'That action does not apply to this request.');
+  if (salon.calendar_bound) await reconcileCalendar(c, salon.id);
+  if (recovering) c.defer(() => bump(c.db, salon.id, 'request', localNow(salon.timezone, c.now).date));
   await notifyNewRequest({ db: c.db, mail: c.mail, now: c.now, origin: c.url.origin }, salon, await requestById(c.db, salon.id, r.id));
   deliverSoon(c);
   return redirect(`/r/${r.token}`);
 }
 
+async function savePolicy(c, salon) {
+  const f = new FormReader(await readForm(c.request), c.t);
+  const notice = f.int('cancel_notice', { label: 'Cancellation notice (minutes)', min: 0, max: 10080 });
+  const hours = f.int('hold_hours', { label: 'Request hold (hours)', min: 1, max: 168 });
+  if (!f.ok) throw new HttpError(400, 'Choose a valid option.');
+  await writeWithEvent(
+    c.db,
+    salon.id,
+    'policy.updated',
+    { cancel_notice_min: notice, hold_hours: hours },
+    () => [c.db.prepare('UPDATE salons SET cancel_notice_min = ?, hold_hours = ? WHERE id = ?').bind(notice, hours, salon.id)],
+    { at: () => c.now },
+  );
+  return redirect('/app/settings?ok=settings_saved');
+}
+
 function registerOperations(router) {
-  router.post('/app/settings/policy', protectedRoute(async (c,salon) => {
-    const f = new FormReader(await readForm(c.request),c.t);
-    const notice = f.int('cancel_notice', { label: 'Cancellation notice (minutes)', min:0, max:10080 });
-    const hours = f.int('hold_hours', { label: 'Request hold (hours)', min:1, max:168 });
-    if(!f.ok)throw new HttpError(400,'Choose a valid option.');
-    await writeWithEvent(c.db,salon.id,'policy.updated',{cancel_notice_min:notice,hold_hours:hours},()=>[c.db.prepare('UPDATE salons SET cancel_notice_min = ?, hold_hours = ? WHERE id = ?').bind(notice,hours,salon.id)],{at:()=>c.now});
-    return redirect('/app/settings?ok=settings_saved');
-  },true));
-  router.get('/app/appointments', protectedRoute(appointments));
-  router.post('/app/appointments/:id/:outcome', protectedRoute(outcome));
-  router.get('/app/availability', protectedRoute(availability));
-  router.post('/app/availability', protectedRoute(blockTime));
-  router.post('/app/availability/:id/delete', protectedRoute(removeBlock));
+  router.post('/app/settings/policy', protectedRoute(savePolicy));
+  router.get('/app/appointments', protectedRoute(appointments, { staff: true }));
+  router.post('/app/appointments/:id/:outcome', protectedRoute(outcome, { staff: true }));
+  router.get('/app/availability', protectedRoute(availability, { staff: true }));
+  router.post('/app/availability', protectedRoute(blockTime, { staff: true }));
+  router.post('/app/availability/:id/delete', protectedRoute(removeBlock, { staff: true }));
   router.post('/r/:token/cancel', cancel);
   router.get('/r/:token/reschedule', reschedule);
   router.post('/r/:token/reschedule', reschedule);
 }
-return { protectedRoute, registerOperations };
+return { registerOperations };
 })();
 
-// src/routes/team.js
-const __m55 = (() => {
+// dist/network-demo-assets.js
+const __m63 = (() => {
+// Generated by scripts/demo.js from demo/ and engines/.
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
-const { html } = __m19;
-const { HttpError, redirect, readForm } = __m6;
-const { appPage, sitePage, notice, formErrors } = __m20;
-const { protectedRoute } = __m54;
-const { page, toId, nowSec } = __m39;
-const { FormReader } = __m21;
-const { issueAccountToken, accountToken } = __m41;
-const { createPasswordRecord, replacePassword, startSession } = __m11;
-const { verifyPassword } = __m1;
-const { writeWithEvent } = __m22;
-const { hit, limiterKey } = __m23;
-const { deliverSoon } = __m40;
-const { LOCALES, LOCALE_NAMES, isLocale } = __m18;
+const SHELL = "<!doctype html>\n<!-- Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT -->\n<html lang=\"en\"><head>\n<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<meta name=\"theme-color\" content=\"#153c36\">\n<title>RRN · When the time a client wants is taken</title>\n<style>\n:root{--ink:#183934;--muted:#51645e;--paper:#f3f2eb;--line:#cdd4ca;--deep:#123f37;--lime:#e1f484;--berry:#823e5d;--serif:Georgia,\"Liberation Serif\",serif}\n*{box-sizing:border-box}\nbody{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,\"Liberation Sans\",Arial,sans-serif;overflow-wrap:anywhere}\nbutton,select,input{font:inherit;color:inherit}\nbutton,select,summary{cursor:pointer}\nbutton{background:#fff;border:1px solid var(--line);min-height:44px;border-radius:10px;font-weight:600;padding:.6rem 1rem}\nbutton:hover{border-color:var(--deep)}\n:focus-visible{outline:3px solid #a23f65;outline-offset:3px}\n.wrap{max-width:1024px;padding-left:clamp(15px,4vw,42px);padding-right:clamp(15px,4vw,42px);margin:auto}\nheader{color:#fff;background:var(--deep)}\nnav,.flex,.brand,.tabs,.numbers{display:flex;align-items:center;gap:.65rem}\nnav,.flex,.numbers{justify-content:space-between}\nnav{padding-top:.95rem;padding-bottom:.95rem}\n.logo{margin-right:.5rem}.brand{gap:0;font-size:1.23rem;font-weight:800;letter-spacing:-.04em}\n.logo{display:grid;gap:3px;width:1.75rem}\n.logo i{height:5px;background:var(--lime);border-radius:4px}\n.logo i:first-child{width:60%}.logo i:nth-child(2){width:80%}\n.top-label,.label,.chip,.stamp{font-weight:650;letter-spacing:.11em;text-transform:uppercase;font-size:.72rem}\n.top-label{text-align:right;font-size:.66rem;color:var(--lime)}\n.tabs{position:relative;margin:1.3rem 0 2rem;gap:0;border-bottom:1px solid var(--line)}\n.tabs button{border:none;border-radius:0;background:none;color:var(--muted);font-size:.94rem;margin-bottom:-1px;padding:.65rem 1.4rem}\n.tabs [aria-pressed=true]{box-shadow:inset 0 -3px var(--deep);color:var(--deep)}\n.dot:after{content:'';display:inline-block;width:7px;height:7px;background:var(--berry);border-radius:50%;margin-left:.32rem}\n.split{display:grid;grid-template-columns:minmax(0, .9fr) minmax(0, 1.1fr);gap:clamp(1.2rem,5vw,4rem);align-items:start}\nh1,h2,h3,p{margin:0}\nh1,h2,h3,.figure{font-family:var(--serif);letter-spacing:-.034em;font-weight:normal;line-height:1.06}\nh1{font-size:clamp(2.15rem,4.8vw,3.65rem);margin:.45rem 0 .8rem}\nh1[tabindex=\"-1\"]:focus{outline:none}h1 em{color:var(--berry)}\nh2{font-size:1.65rem}h3{font-size:1.4rem}\n.label,.stamp{color:var(--muted)}\n.muted{color:var(--muted)}.small{font-size:.89rem}\n.service{margin:1.5rem 0;padding:1.1rem 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}\n.service p{margin-top:.2rem}\n.chip,.pill{display:inline-block;padding:.21rem .68rem;background:#e7f2e4;color:var(--deep);border-radius:99px}\n.chip.nexus{background:#f5e3ed;color:#772f53}.chip.relay{background:#f5e9ce;color:#684919}\n.pill{font-size:.88rem;background:var(--lime);font-weight:650}\nlabel{display:block;font-size:.9rem;font-weight:650}\nselect,input[type=number]{min-width:0;margin:.4rem 0;width:100%;min-height:46px;background:white;border:1px solid #8da29b;border-radius:10px;padding:.55rem .6rem}\n.stack{display:grid;gap:.9rem}\n.eligibility{margin-top:.6rem;border-left:3px solid var(--deep);padding:.45rem .75rem;background:#eaf2ec;color:#20493b;font-size:.9rem}\n.eligibility.closed{border-color:#9d5949;background:#ffefe7;color:#6a3025}\nselect{min-width:0;max-width:100%;text-overflow:ellipsis}\n.warning{color:#8b3426;font-weight:650}.box p{overflow-wrap:anywhere}\n.offer,.box,.note{border:1px solid var(--line);background:#fff;border-radius:18px;padding:clamp(1rem,2.8vw,1.6rem)}\n.offer h2,.box h2,.note h2{margin:.75rem 0 .25rem}\n.stamp{letter-spacing:.035em}\n.bar{display:block;width:100%;height:8px;margin:.85rem 0 .34rem;border:0;border-radius:99px;overflow:hidden;appearance:none;background:var(--berry);color:var(--deep)}\n.bar::-webkit-progress-bar{background:var(--berry)}\n.bar::-webkit-progress-value{background:var(--deep)}\n.bar::-moz-progress-bar{background:var(--deep)}\n.price{font-weight:700;font-size:1.4rem;letter-spacing:-.035em}\n.bonus{color:var(--berry);font-weight:600}\n.wide{width:100%}\n.primary{color:white;background:var(--deep);border-color:var(--deep)}\n.offer .actions{margin-top:1rem}\n.actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1.1rem}\n.actions button{flex:1 1 auto}\n.note{color:white;background:var(--deep);border:none}\n.note .label,.note .figure{color:var(--lime)}\n.note .pill{color:var(--ink)}\n.note .muted{color:#ceded6}\n.figure{font-size:clamp(2.65rem,6vw,4rem);margin:.55rem 0 .8rem}\n.numbers{padding:.55rem 0;border-bottom:1px solid #ffffff33;align-items:baseline}\n.numbers b{text-align:right;font-variant-numeric:tabular-nums}\n#demo select:disabled{opacity:.66;cursor:default}\n.controls{display:grid;gap:.5rem;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);margin-top:.72rem}\n.controls label,.fields label{min-width:0}\n.grid-title .stamp{font-variant-numeric:tabular-nums}\n#explain{margin:.1rem 0 .9rem}\n#servicePrice{font-variant-numeric:tabular-nums}\n.compact{letter-spacing:.02em;font-size:.8rem;font-weight:650}\n#demo button[disabled]{opacity:.56;cursor:default}\n.history{list-style:none;margin:1rem 0;padding:0}\n.history li{padding:.5rem 0;border-bottom:1px solid var(--line)}\n.fields{display:grid;grid-template-columns:1fr 1fr;gap:.65rem;margin-top:1rem}\n.fields label{display:flex;flex-direction:column;justify-content:space-between;font-size:.85rem}\ninput[type=range]{display:block;accent-color:var(--deep);width:100%;margin:0;min-height:40px}\ndetails{margin-top:1rem;font-size:.9rem}\nsummary{font-weight:650}details p,.pad{margin-top:.7rem}\n.grid-title{margin:.1rem 0 .9rem}\n.grid-title .stamp{color:var(--berry)}\n.offer .flex,.service .flex{flex-wrap:wrap}\nfooter{padding:1.3rem 0;margin:2.2rem 0 1rem;border-top:1px solid var(--line);color:var(--muted);font-size:.81rem}\nfooter button{font-size:.86rem;margin-top:.5rem}\n.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}\n@media(max-width:720px){\n .split{grid-template-columns:minmax(0,1fr)}.tabs{margin:.4rem 0 1.35rem}\n .tabs button{flex:auto;padding:.55rem .18rem;font-size:.88rem}\n nav{padding-top:.7rem;padding-bottom:.7rem}.service{margin:1rem 0;padding:.8rem 0}\n #ct{font-size:clamp(1.82rem,8.7vw,2.4rem);margin:.25rem 0 .4rem} #ct br{display:none} .intro details{margin-top:.45rem} .service{margin:.8rem 0;padding:.55rem 0}.offer .muted{font-size:.89rem}.intro .muted{font-size:.94rem}\n}\n@media(max-width:350px){.fields{grid-template-columns:1fr}.tabs button{font-size:.82rem}.grid-title{flex-wrap:wrap}.top-label{letter-spacing:.045em;font-size:.6rem}.controls{grid-template-columns:minmax(0,1fr)}}\n@media(prefers-reduced-motion:no-preference){button{transition:background-color .15s,box-shadow .15s}}\n</style></head>\n<body>\n<header><nav class=\"wrap\" aria-label=\"Identity\">\n  <span class=\"brand\"><span class=\"logo\" aria-hidden=\"true\"><i></i><i></i><i></i></span>RRN</span>\n  <span class=\"top-label\">Trench Logic Studio &nbsp;/&nbsp; Demo</span>\n</nav></header>\n<main class=\"wrap\" id=\"demo\">\n  <div class=\"tabs\" role=\"group\" aria-label=\"Choose a view\">\n    <button data-tab=\"client\">Client</button><button data-tab=\"desk\">Front desk</button><button data-tab=\"value\">Economics</button>\n  </div>\n  <noscript>Open this file in a browser with JavaScript enabled to run the offline demo.</noscript>\n  <p id=\"announce\" class=\"sr\" role=\"status\"></p>\n  <section id=\"client\" aria-labelledby=\"ct\">\n    <div class=\"split\">\n      <div class=\"intro\">\n        <span class=\"label\">Studio Lumen &nbsp;/&nbsp; Central</span>\n        <h1 id=\"ct\">Saturday is full. <br><em>Try Tuesday.</em></h1>\n        <p class=\"muted\">A client wanted Saturday at 11:00. See what happens when the front desk checks the main calendar.</p>\n        <label class=\"pad\" for=\"access\">How did this client arrive?</label>\n        <select id=\"access\">\n          <option value=\"invite\">Time taken · private invitation</option>\n          <option value=\"free\">Time available · normal booking</option>\n          <option value=\"public\">Public link · no prior request</option>\n          <option value=\"repeat\">Same contact · 28 days later</option>\n          <option value=\"expired\">Invitation older than 24 hours</option>\n        </select>\n        <div class=\"eligibility\" id=\"policy\" role=\"status\"></div>\n        <div class=\"controls\">\n          <label>Service<select id=\"service\"><option value=\"1\">Cut &amp; finish</option><option value=\"2\">Colour refresh</option></select></label>\n          <label>Finish by<select id=\"until\"><option value=\"1440\">Any time</option><option value=\"720\">12:00</option><option value=\"840\">14:00</option><option value=\"900\">15:00</option><option value=\"960\">16:00</option></select></label>\n        </div>\n        <p id=\"servicePrice\" class=\"small muted\"></p>\n        <label class=\"pad\" for=\"scenario\">Who has space?</label>\n        <select id=\"scenario\">\n          <option value=\"0\">Check all locations</option>\n          <option value=\"1\">Central is full</option>\n          <option value=\"2\">Only partners have space</option>\n          <option value=\"3\">All locations are full</option>\n          <option value=\"reopened\" hidden disabled>Central has reopened</option>\n        </select>\n        <details><summary>How is the order decided?</summary>\n          <p>Reflow starts here. Relay offers a sister location. Nexus sorts approved partners by recorded outcomes. Earlier times break ties. The client chooses where to send the request.</p>\n          <p>Nexus starts with two assumed completions and two assumed misses. A miss is a decline, expiry or salon cancellation. No-shows and client cancellations do not count. All histories here are fictional.</p>\n        </details>\n      </div>\n      <div><div class=\"flex grid-title\"><span class=\"label\" id=\"qty\"></span><span class=\"stamp\">Tuesday · 9 March 2027</span></div><p id=\"explain\" class=\"small muted\"></p><div class=\"stack\" id=\"offers\"></div></div>\n    </div>\n  </section>\n  <section hidden id=\"desk\" aria-labelledby=\"dt\"></section>\n  <section hidden id=\"value\" aria-labelledby=\"vt\">\n    <div class=\"split\">\n      <div class=\"intro\"><span class=\"label\" id=\"modelService\">Scenario calculator</span>\n        <h1 id=\"vt\">Does extra time <em>pay off?</em></h1>\n        <p class=\"muted\">Some clients would have booked anyway. Estimate the share of completed visits that the salon would otherwise have lost.</p>\n        <div class=\"service\">\n          <label class=\"flex\" for=\"share\">Additional visits <output id=\"percent\">50%</output></label>\n          <input type=\"range\" id=\"share\" min=\"0\" max=\"100\" value=\"50\" step=\"1\">\n        </div>\n        <p class=\"muted small pad\">Use 0% for local work or a sister location. For partner visits enter the agreed rate, for example 5%. This model is for the receiving salon.</p>\n        <div class=\"fields\">\n          <label>Completed visits<input id=\"visits\" type=\"number\" value=\"30\" min=\"1\" max=\"10000\" required></label>\n          <label>Base cost per visit (€)<input id=\"base\" type=\"number\" value=\"14\" min=\"0\" max=\"1000\" step=\".01\" required></label>\n          <label>Extra cost per visit (€)<input id=\"extra\" type=\"number\" value=\"5\" min=\"0\" max=\"1000\" step=\".01\" required></label>\n          <label>Displaced margin for period (€)<input id=\"lost\" type=\"number\" value=\"0\" min=\"0\" max=\"1000000\" step=\".01\" required></label>\n          <label>Partner fee per visit (%)<input id=\"fee\" type=\"number\" value=\"0\" min=\"0\" max=\"25\" step=\"1\" required></label>\n          <label>Fixed cost for period (€)<input id=\"fixed\" type=\"number\" value=\"60\" min=\"0\" max=\"100000\" step=\".01\" required></label>\n        </div>\n      </div>\n      <div>\n        <div class=\"note\" aria-live=\"polite\" id=\"calc\"></div>\n        <details open><summary>What this estimate includes</summary>\n          <p>Only additional visits contribute the listed price less the usual cost. Every upgraded visit incurs extra labour and supplies. Deduct fixed costs and margin lost on other appointments once.</p>\n          <p>Count a visit moved between branches only once. Check whether the group would have kept it anyway. An independent partner’s sale belongs to that partner.</p>\n          <p>Fictional inputs, independent of the visit log. Switching services resets costs. Use one period. This assumes full collection and excludes taxes and longer-term effects.</p>\n        </details>\n      </div>\n    </div>\n  </section>\n  <footer>RRN · Reflow / Relay / Nexus · 0.6.0<br>Offline simulation. All salons, visits and outcomes are fictional. No messages or payments are sent. Reloading clears this session.<br><button id=\"reset\">Reset demo</button></footer>\n</main>\n<script>/* DEMO_SCRIPT */</script>\n</body></html>\n";
+const SCRIPT = "// RRN offline demo: built from demo/client.js and the RRN engines by build.js (no dependencies). Do not edit by hand.\n// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT\n\n// engines/reflow/engine.js\nconst __m0 = (() => {\n// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT\n/*!\n * Reflow engine · v0.3.0 · RRN SaaS\n *\n * Turns \"fully booked\" into an upgraded booking in a quiet hour,\n * at exactly the standard price.\n *\n * Pure and deterministic: no I/O, no clock, no randomness, zero dependencies.\n * The same file runs unchanged in Node, in browsers and on Cloudflare Workers,\n * so it can be lifted out of the SaaS and licensed on its own.\n *\n * Invariants (I1 and I2 have database CHECKs, I3 has a conditional write):\n *   I1  An offer's price is exactly the service's standard price. Never a discount.\n *   I2  An offer adds at least MIN_UPLIFT_PCT (30%) of the base service time.\n *   I3  An offer sits inside a quiet-hour window the salon declared, within its capacity.\n */\n\nconst ENGINE = Object.freeze({ name: 'reflow', version: '0.3.0' });\n\nconst MIN_UPLIFT_PCT = 30;\n\nconst DISCOUNT_VIOLATION = 'INVARIANT VIOLATION: non-standard price forbidden';\n\nconst STATUS = Object.freeze({\n  UPGRADE_REDIRECT: 'upgrade_redirect',\n  WAITLIST_ONLY: 'waitlist_only',\n});\n\nconst REASON = Object.freeze({\n  SERVICE_UNAVAILABLE: 'service_unavailable',\n  NO_UPGRADE_BUNDLE: 'no_upgrade_bundle',\n  NO_QUIET_HOURS: 'no_quiet_hours',\n  NO_FREE_SLOT: 'no_free_slot',\n});\n\nconst DEFAULTS = Object.freeze({\n  leadMin: 120, // earliest offer: this many minutes after \"now\"\n  horizonDays: 14, // look this many days ahead, today included\n  maxOffers: 3, // at most this many offers, one per day\n  gridMin: 30, // candidate start times step from the window start\n});\n\nconst DATE_RE = /^(\\d{4})-(\\d{2})-(\\d{2})$/;\n\n/* ------------------------------------------------------------------ */\n/* Calendar helpers (wall-clock dates, no time zones involved)         */\n/* ------------------------------------------------------------------ */\n\nfunction dateToUTC(date) {\n  const m = DATE_RE.exec(String(date));\n  if (!m) throw new TypeError(`Reflow engine: invalid date \"${date}\"`);\n  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));\n}\n\n/** 'YYYY-MM-DD' + n days → 'YYYY-MM-DD' */\nfunction addDays(date, n) {\n  return new Date(dateToUTC(date) + n * 86400000).toISOString().slice(0, 10);\n}\n\n/** ISO weekday of a 'YYYY-MM-DD' date: 1 = Monday … 7 = Sunday */\nfunction isoWeekday(date) {\n  const wd = new Date(dateToUTC(date)).getUTCDay();\n  return wd === 0 ? 7 : wd;\n}\n\nfunction isInt(v) {\n  return Number.isSafeInteger(v);\n}\n\n/* ------------------------------------------------------------------ */\n/* Invariants                                                          */\n/* ------------------------------------------------------------------ */\n\n/** The salon's uplift setting, never below the canon minimum. */\nfunction effectiveUpliftPct(pct) {\n  const n = Math.floor(Number(pct));\n  return Number.isFinite(n) && n > MIN_UPLIFT_PCT ? n : MIN_UPLIFT_PCT;\n}\n\n/** Smallest number of extra minutes that satisfies the uplift rule. */\nfunction requiredAddedMin(baseMin, pct) {\n  return Math.ceil((baseMin * effectiveUpliftPct(pct)) / 100);\n}\n\n/** I1: the offer price must equal the standard price, exactly. */\nfunction assertNoDiscount(offer, service) {\n  const std = service ? service.price_cents : undefined;\n  if (\n    !isInt(std) ||\n    std < 0 ||\n    !offer ||\n    offer.price_cents !== std ||\n    offer.standard_price_cents !== std\n  ) {\n    throw new Error(DISCOUNT_VIOLATION);\n  }\n}\n\n/** I2: the offer must add at least the required share of service time. */\nfunction assertMinUplift(offer) {\n  if (!offer || !isInt(offer.base_min) || offer.base_min <= 0 || !isInt(offer.added_min) || offer.added_min < 0) {\n    throw new Error('INVARIANT VIOLATION: offer duration missing');\n  }\n  if (offer.total_min !== offer.base_min + offer.added_min) {\n    throw new Error('INVARIANT VIOLATION: offer duration mismatch');\n  }\n  const required = isInt(offer.uplift_pct) ? offer.uplift_pct : MIN_UPLIFT_PCT;\n  if (required < MIN_UPLIFT_PCT || offer.added_min * 100 < offer.base_min * required) {\n    const actual = (offer.added_min * 100) / offer.base_min;\n    throw new Error(\n      `INVARIANT VIOLATION: uplift ${actual.toFixed(1)}% < required ${Math.max(required, MIN_UPLIFT_PCT)}%`,\n    );\n  }\n}\n\n/** Both invariants that can be checked on a single offer. */\nfunction assertOffer(offer, service) {\n  assertNoDiscount(offer, service);\n  assertMinUplift(offer);\n}\n\n/* ------------------------------------------------------------------ */\n/* Upgrade bundle                                                      */\n/* ------------------------------------------------------------------ */\n\nfunction compareIds(a, b) {\n  for (let i = 0; i < Math.min(a.length, b.length); i++) {\n    if (a[i] !== b[i]) return a[i] - b[i];\n  }\n  return a.length - b.length;\n}\n\nfunction applies(upgrade, service) {\n  return (\n    upgrade &&\n    upgrade.active !== 0 &&\n    upgrade.needs_review !== 1 &&\n    isInt(upgrade.id) &&\n    isInt(upgrade.added_min) &&\n    upgrade.added_min > 0 &&\n    (upgrade.service_id == null || upgrade.service_id === service.id)\n  );\n}\n\n/**\n * The smallest set of salon-defined upgrades that reaches the uplift minimum.\n * Smallest = fewest extra minutes; ties → fewer items; ties → lowest ids.\n * Returns null when no combination reaches the minimum.\n */\nfunction selectBundle(service, upgrades, upliftPct = MIN_UPLIFT_PCT) {\n  if (!service || !isInt(service.duration_min) || service.duration_min <= 0) return null;\n  const need = requiredAddedMin(service.duration_min, upliftPct);\n  // Keep the best path to each reachable total below the threshold.\n  // A path at or above the threshold cannot improve by adding minutes.\n  const pool = (upgrades || []).filter((u) => applies(u, service)).sort((a, b) => a.id - b.id);\n  // Two copies of one treatment cannot be sold as two different benefits.\n  // Consider alternatives of the same name in one step of the search.\n  const normalized = name => String(name || '').normalize('NFKC').toLowerCase().trim().replace(/\\s+/g, ' ');\n  const groups = new Map();\n  const seen = new Set();\n  for (const item of pool) {\n    if (seen.has(item.id)) continue;\n    seen.add(item.id);\n    const key = normalized(item.name) || item.id;\n    if (key === normalized(service.name)) continue;\n    if (!groups.has(key)) groups.set(key, []);\n    groups.get(key).push(item);\n  }\n  const paths = new Map([[0, { added_min: 0, items: [], ids: [] }]]);\n  let best = null;\n  for (const group of groups.values()) {\n    const prior = [...paths.values()];\n    for (const item of group) {\n      // For standalone use, an omitted flag retains the original engine API.\n      // The application always supplies a flag and defaults to standalone care.\n      const single = item.stackable === 0 || item.stackable === false;\n      for (const path of single ? [paths.get(0)] : prior) {\n        const sum = path.added_min + item.added_min;\n        if (single && sum < need) continue;\n        const previous = sum < need ? paths.get(sum) : best;\n        if (previous && (sum > previous.added_min ||\n            (sum === previous.added_min && path.items.length + 1 > previous.items.length))) continue;\n        const ids = [...path.ids, item.id].sort((a, b) => a - b);\n        if (previous && sum === previous.added_min && ids.length === previous.ids.length &&\n            compareIds(ids, previous.ids) >= 0) continue;\n        const candidate = { added_min: sum, items: [...path.items, item], ids };\n        if (sum >= need) best = candidate;\n        else paths.set(sum, candidate);\n      }\n    }\n  }\n  if (!best) return null;\n  const items = best.items\n    .slice()\n    .sort((a, b) => a.id - b.id)\n    .map((u) => ({ id: u.id, name: String(u.name), added_min: u.added_min }));\n  return { items, added_min: best.added_min, required_min: need };\n}\n\n/* ------------------------------------------------------------------ */\n/* Offers                                                              */\n/* ------------------------------------------------------------------ */\n\nfunction isValidWindow(w) {\n  return (\n    w &&\n    isInt(w.weekday) &&\n    w.weekday >= 1 &&\n    w.weekday <= 7 &&\n    isInt(w.start_min) &&\n    isInt(w.end_min) &&\n    w.start_min >= 0 &&\n    w.end_min <= 1440 &&\n    w.end_min > w.start_min &&\n    isInt(w.capacity) &&\n    w.capacity >= 1\n  );\n}\n\nfunction coversService(window, service) {\n  return isValidWindow(window) && (window.service_id == null || window.service_id === service.id);\n}\n\nfunction serviceFit(service, upgrades, windows, pct) {\n  const bundle = service.active === 0 ? null : selectBundle(service, upgrades, pct);\n  const total = bundle ? service.duration_min + bundle.added_min : null;\n  const fits = Boolean(bundle && windows.some(w => coversService(w, service) && w.end_min - w.start_min >= total));\n  return { bundle, total, fits };\n}\n\nfunction assertNow(now) {\n  if (!now || !DATE_RE.test(String(now.date)) || !isInt(now.min) || now.min < 0 || now.min > 1439) {\n    throw new TypeError('Reflow engine: \"now\" must be { date: \"YYYY-MM-DD\", min: 0..1439 } in salon local time');\n  }\n}\n\n// A pooled chair is occupied on [start, end). Adjacent bookings can\n// share the same chair. Build the load once per date, including blocks.\nfunction dayLoad(busy, date) {\n  const load = new Int32Array(1441);\n  for (const b of busy) {\n    if (b.slot_date !== date) continue;\n    const units = isInt(b.units) && b.units > 0 ? b.units : 1;\n    load[b.start_min] += units;\n    load[b.end_min] -= units;\n  }\n  for (let m = 1; m < 1440; m++) load[m] += load[m - 1];\n  return load;\n}\n\n/** Stable identifier of one offer: date, start minute and the upgrade ids. */\nfunction offerKey(date, startMin, upgradeIds) {\n  return `${date}@${startMin}#${upgradeIds.length ? upgradeIds.join('.') : '0'}`;\n}\n\nfunction makeOffer(service, bundle, pct, date, weekday, start, capacity) {\n  const offer = {\n    key: offerKey(date, start, bundle.items.map((u) => u.id)),\n    service_id: service.id,\n    service_name: String(service.name),\n    base_min: service.duration_min,\n    added_min: bundle.added_min,\n    total_min: service.duration_min + bundle.added_min,\n    uplift_pct: pct,\n    upgrades: bundle.items,\n    slot_date: date,\n    weekday,\n    start_min: start,\n    end_min: start + service.duration_min + bundle.added_min,\n    capacity,\n    standard_price_cents: service.price_cents,\n    price_cents: service.price_cents,\n  };\n  assertOffer(offer, service);\n  return offer;\n}\n\n/**\n * Compute up to `maxOffers` upgraded offers for one service.\n *\n * input.service   { id, name, duration_min, price_cents, active }\n * input.upgrades  [{ id, name, added_min, active, service_id|null }]\n * input.windows   [{ id, weekday 1..7, start_min, end_min, capacity }]   quiet hours, salon local time\n * input.busy      [{ slot_date, start_min, end_min }]                     requests already holding time\n * input.now       { date: 'YYYY-MM-DD', min }                              salon local time\n *\n * Returns { status, reason, required_added_min, bundle, offers }.\n */\nfunction computeOffers(input) {\n  const {\n    service,\n    upgrades = [],\n    windows = [],\n    busy = [],\n    now,\n    upliftPct = MIN_UPLIFT_PCT,\n    leadMin = DEFAULTS.leadMin,\n    horizonDays = DEFAULTS.horizonDays,\n    maxOffers = DEFAULTS.maxOffers,\n    gridMin = DEFAULTS.gridMin,\n    dateOnly = '',\n    fromMin = 0,\n    untilMin = 1440,\n    acceptSlot = () => true,\n  } = input || {};\n  assertNow(now);\n\n  const pct = effectiveUpliftPct(upliftPct);\n  const waitlist = (reason, extra = {}) => ({\n    status: STATUS.WAITLIST_ONLY,\n    reason,\n    required_added_min: null,\n    bundle: null,\n    offers: [],\n    ...extra,\n  });\n\n  if (!service || service.active === 0 || !isInt(service.duration_min) || service.duration_min <= 0) {\n    return waitlist(REASON.SERVICE_UNAVAILABLE);\n  }\n  const required = requiredAddedMin(service.duration_min, pct);\n  const bundle = selectBundle(service, upgrades, pct);\n  if (!bundle) return waitlist(REASON.NO_UPGRADE_BUNDLE, { required_added_min: required });\n\n  const usable = (windows || []).filter(w => coversService(w, service));\n  if (!usable.length) return waitlist(REASON.NO_QUIET_HOURS, { required_added_min: required, bundle });\n\n  const total = service.duration_min + bundle.added_min;\n  const step = isInt(gridMin) && gridMin > 0 ? gridMin : DEFAULTS.gridMin;\n  const earliest = now.min + Math.max(0, isInt(leadMin) ? leadMin : DEFAULTS.leadMin);\n  const offers = [];\n\n  for (let d = 0; d < horizonDays && offers.length < maxOffers; d++) {\n    const date = addDays(now.date, d);\n    const weekday = isoWeekday(date);\n    if (dateOnly && dateOnly !== date) continue;\n    const starts = new Map();\n    for (const w of usable) {\n      if (w.weekday !== weekday) continue;\n      for (let t = w.start_min; t + total <= w.end_min; t += step) {\n        if (d * 1440 + t < earliest || t < fromMin || t + total > untilMin) continue;\n        starts.set(t, Math.max(starts.get(t) || 0, w.capacity));\n      }\n    }\n    if (!starts.size) continue;\n    const load = dayLoad(busy, date);\n    for (const [start, capacity] of [...starts].sort(([a], [b]) => a - b)) {\n      if (load.subarray(start, start + total).some((units) => units >= capacity)) continue;\n      const candidate = makeOffer(service, bundle, pct, date, weekday, start, capacity);\n      if (!acceptSlot(candidate)) continue;\n      offers.push(candidate);\n      if (!dateOnly || offers.length >= maxOffers) break;\n    }\n  }\n\n  if (!offers.length) return waitlist(REASON.NO_FREE_SLOT, { required_added_min: required, bundle });\n  return { status: STATUS.UPGRADE_REDIRECT, reason: null, required_added_min: required, bundle, offers };\n}\n\n/** The offer with this key in a computeOffers() result, or null. */\nfunction findOffer(result, key) {\n  if (!result || !Array.isArray(result.offers)) return null;\n  return result.offers.find((o) => o.key === key) || null;\n}\n\n/* ------------------------------------------------------------------ */\n/* Self-test: the forbidden path must be refused                       */\n/* ------------------------------------------------------------------ */\n\nfunction selfTest() {\n  const checks = [];\n  const check = (name, pass) => checks.push({ name, pass: Boolean(pass) });\n\n  const service = { id: 1, name: 'Cut & finish', duration_min: 45, price_cents: 4000, active: 1 };\n  const upgrades = [\n    { id: 1, name: 'Scalp massage', added_min: 10, active: 1, service_id: null },\n    { id: 2, name: 'Deep conditioning', added_min: 15, active: 1, service_id: null },\n  ];\n  const windows = [{ id: 1, weekday: 2, start_min: 780, end_min: 960, capacity: 1 }];\n  const now = { date: '2026-01-05', min: 540 }; // a Monday, 09:00\n\n  const r = computeOffers({ service, upgrades, windows, busy: [], now });\n  check('offer produced', r.status === STATUS.UPGRADE_REDIRECT && r.offers.length > 0);\n  check('price equals standard price', r.offers.every((o) => o.price_cents === 4000 && o.standard_price_cents === 4000));\n  check('uplift at least 30%', r.offers.every((o) => o.added_min * 100 >= o.base_min * MIN_UPLIFT_PCT));\n\n  let refused = false;\n  try {\n    assertNoDiscount({ ...r.offers[0], price_cents: 3600 }, service);\n  } catch (e) {\n    refused = e.message === DISCOUNT_VIOLATION;\n  }\n  check('forbidden path refused: discount', refused);\n\n  let refusedUplift = false;\n  try {\n    assertMinUplift({ base_min: 45, added_min: 0, total_min: 45, uplift_pct: 30 });\n  } catch (e) {\n    refusedUplift = e.message.startsWith('INVARIANT VIOLATION: uplift');\n  }\n  check('forbidden path refused: no uplift', refusedUplift);\n\n  const full = computeOffers({\n    service,\n    upgrades,\n    windows,\n    busy: Array.from({ length: 14 }, (_, i) => ({ slot_date: addDays(now.date, i), start_min: 0, end_min: 1440 })),\n    now,\n  });\n  check('full calendar falls back to waitlist', full.status === STATUS.WAITLIST_ONLY && full.reason === REASON.NO_FREE_SLOT);\n\n  return { engine: ENGINE.name, version: ENGINE.version, ok: checks.every((c) => c.pass), checks };\n}\nreturn { ENGINE, MIN_UPLIFT_PCT, DISCOUNT_VIOLATION, STATUS, REASON, DEFAULTS, addDays, isoWeekday, effectiveUpliftPct, requiredAddedMin, assertNoDiscount, assertMinUplift, assertOffer, selectBundle, coversService, serviceFit, offerKey, computeOffers, findOffer, selfTest };\n})();\n\n// engines/relay/engine.js\nconst __m1 = (() => {\n// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT\n// One-hop, same-service routing. Approval and live inventory are checked by\n// the application. No exchange rates or approximate name matching.\nconst ENGINE = Object.freeze({ name: 'relay', version: '0.3.0', status: 'pilot' });\n\nfunction sameTerms(a, serviceA, b, serviceB) {\n  return Boolean(a && b && a.id !== b.id && a.currency === b.currency && a.timezone === b.timezone &&\n    serviceA?.active && serviceB?.active && serviceA.price_cents === serviceB.price_cents &&\n    serviceA.duration_min === serviceB.duration_min);\n}\n\nfunction partnerTerms(a, x, b, y) {\n  return Boolean(a && b && a.id !== b.id && a.currency === b.currency && a.timezone === b.timezone &&\n    x?.active && y?.active && y.price_cents > 0 && y.price_cents <= x.price_cents && y.duration_min >= x.duration_min);\n}\n\nfunction compatible(a, serviceA, b, serviceB, pair = null) {\n  const named = pair\n    ? pair.source_id === a?.id && pair.target_id === b?.id &&\n      pair.source_service === serviceA?.id && pair.target_service === serviceB?.id &&\n      pair.service_name === serviceA?.name && (pair.target_service_name ?? pair.service_name) === serviceB?.name &&\n      pair.base_min === serviceA?.duration_min && pair.price_cents === serviceA?.price_cents &&\n      pair.currency === a?.currency && pair.timezone === a?.timezone\n    : serviceA?.name === serviceB?.name;\n  if (pair?.channel === 'nexus') {\n    return named && partnerTerms(a, serviceA, b, serviceB) && pair.target_min === serviceB.duration_min &&\n      pair.target_cents === serviceB.price_cents && Number.isInteger(pair.fee_percent) &&\n      pair.fee_percent >= 1 && pair.fee_percent <= 25;\n  }\n  return named && sameTerms(a, serviceA, b, serviceB);\n}\n\nfunction byTime(a, b) {\n  return a.offer.slot_date.localeCompare(b.offer.slot_date) ||\n    a.offer.start_min - b.offer.start_min || a.route.id - b.route.id;\n}\nreturn { ENGINE, sameTerms, partnerTerms, compatible, byTime };\n})();\n\n// engines/nexus/engine.js\nconst __m2 = (() => {\n// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT\nconst { byTime } = __m1;\n\nconst ENGINE = Object.freeze({ name: 'nexus', version: '0.2.0', status: 'pilot' });\n\n// Symmetric prior equivalent to two completions and two failures.\n// One observation should not dominate routing. No bidding or paid override.\nfunction reliability(completed, missed) {\n  if (![completed, missed].every((n) => Number.isSafeInteger(n) && n >= 0)) {\n    throw new TypeError('Invalid outcome count');\n  }\n  return (completed + 2) / (completed + missed + 4);\n}\n\nfunction rankAlternatives(options) {\n  return options.slice().sort((a, b) => {\n    if (a.route.channel !== b.route.channel) return a.route.channel === 'relay' ? -1 : 1;\n    if (a.route.channel === 'nexus') {\n      const delta = reliability(b.completed, b.missed) - reliability(a.completed, a.missed);\n      if (delta) return delta;\n    }\n    return byTime(a, b);\n  });\n}\n\n// Agreed fee, rounded once in the currency's supported units.\nfunction referralFee(cents, percent, currency) {\n  const unit = ['ISK', 'JPY'].includes(currency) ? 100 : 1;\n  if (!Number.isInteger(percent) || percent < 1 || percent > 25) return 0;\n  return Math.round(cents * percent / (100 * unit)) * unit;\n}\nreturn { ENGINE, reliability, rankAlternatives, referralFee };\n})();\n\n// demo/model.js\nconst __m3 = (() => {\n// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT\n// Monetary inputs and output in cents. Expected additional visits may be fractional.\nfunction contribution({ n, share, price, base, extra, fixed, lost = 0, fee = 0 }) {\n  if (![price, base, extra, fixed, lost, n, fee].every(value => Number.isSafeInteger(value) && value >= 0) ||\n      !n || !Number.isFinite(share) || share < 0 || share > 100) throw new RangeError('Invalid scenario');\n  const margin = price - base;\n  const expense = n * (extra + fee) + fixed + lost;\n  const estimated = Math.round(n * share * margin / 100) || 0;\n  const threshold = expense === 0 ? 0 : margin > 0 ? expense / (n * margin) : null;\n  const minimum = expense === 0 ? 0 : margin > 0 ? Math.ceil(expense / margin) : null;\n  return { estimated, net: estimated - expense, threshold, minimum, serviceValue: n * price, margin };\n}\nreturn { contribution };\n})();\n\n// demo/client.js\nconst __m4 = (() => {\n// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT\nconst { computeOffers } = __m0;\nconst { rankAlternatives, reliability, referralFee } = __m2;\nconst { compatible } = __m1;\nconst { contribution } = __m3;\n\nconst byId = id => document.getElementById(id);\nconst money = cents => new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(cents / 100);\nconst time = min => String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0');\nconst interval = o => time(o.start_min) + '–' + time(o.end_min);\nconst score = b => Math.round(100 * reliability(b.completed, b.missed));\nconst catalog = [\n  { id: 1, active: 1, name: 'Cut & finish', price_cents: 4000, duration_min: 45, base: 14, extra: 5 },\n  { id: 2, active: 1, name: 'Colour refresh', price_cents: 8500, duration_min: 90, base: 35, extra: 12 },\n];\nconst lengths = [60, 120, 90, 120];\nlet service = catalog[0];\nconst data = [\n  ['reflow', 'Studio Lumen · Central', '12 Market Street', 900, 'Deep conditioning', 15, 0, 0],\n  ['relay', 'Studio Lumen · East', '9 Willow Court', 810, 'Scalp treatment', 20, 0, 0],\n  ['nexus', 'Linden House', '2 Linden Walk', 840, 'Botanical mask', 15, 7, 1],\n  ['nexus', 'Atelier Vale', '26 Vale Road', 660, 'Gloss treatment', 20, 6, 1],\n];\nconst shops = data.map(([channel, name, address, start, extra, minutes, completed, missed], id) => ({\n  route: { channel, id }, name, address, start, extra, minutes, completed, missed, id, timezone: 'Europe/Berlin', currency: 'EUR',\n}));\nconst date = '2027-03-09';\nlet scenario = byId('demo').dataset.start === 'partners' ? 2 : 0;\nlet centralOpened = false, active = null, waiting = false, log = [], current = 'client';\n\nlet access = 'invite', spent = false, collision = false;\nconst policy = {\n  invite: 'The requested time is busy. This private link allows one request within 24 hours, for the same contact.',\n  public: 'The public page offers the waitlist only. The salon has not issued a private invitation.',\n  free: 'Saturday at 11:00 is available. Book at the regular price in the main calendar.',\n  repeat: 'Another invitation is blocked. This contact used one at this salon 28 days ago. The limit is one in 30 days.',\n  expired: 'This invitation has expired. The client can contact the front desk or join the waitlist.',\n};\n\nfunction options() {\n  if (access !== 'invite' || (spent && !waiting)) return [];\n  const choices = [];\n  const blocked = log.filter(x => ['Completed', 'No-show'].includes(x.result));\n  for (const b of shops) {\n    const availableHere = (b.id === 0 && centralOpened) || (scenario < 3 && b.id >= scenario);\n    if (!availableHere || (b.id && !compatible(shops[0], service, b, service))) continue;\n    const busy = blocked.filter(x => x.id === b.id).map(x => x.offer);\n    if (active?.id === b.id) busy.push(active.offer);\n    const start = centralOpened && !b.id ? 600 : b.start;\n    const length = centralOpened && !b.id ? 120 : lengths[b.id];\n    const upgrades = [\n      { id: 1, name: b.extra, added_min: b.minutes, service_id: 1, stackable: 0 },\n      { id: 2, name: 'Hair mask & extended styling', added_min: 30, service_id: 2, stackable: 0 },\n    ];\n    const result = computeOffers({\n      now: { date, min: 480 }, dateOnly: date, service, busy,\n      windows: [{ weekday: 2, start_min: start, end_min: start + length, capacity: 1 }],\n      upgrades, horizonDays: 1, untilMin: Number(byId('until').value),\n    });\n    const o = result.offers[0];\n    if (o) choices.push({ ...b, offer: o, extra: o.upgrades[0].name, minutes: o.added_min });\n  }\n  return [...choices.filter(c => !c.id), ...rankAlternatives(choices.filter(c => c.id))];\n}\n\nfunction renderOffers() {\n  const rows = options();\n  for (const id of ['service', 'scenario', 'until', 'access']) byId(id).disabled = Boolean(active || waiting || spent);\n  byId('access').value = access;\n  byId('policy').className = 'eligibility' + (access === 'invite' && !spent ? '' : ' closed');\n  byId('policy').textContent = spent ? 'Invitation used. It cannot reserve a second appointment.' : policy[access];\n  byId('ct').innerHTML = access === 'free' ? 'Saturday is free. <br><em>Book as usual.</em>' :\n    access === 'invite' ? 'Saturday is full. <br><em>Try Tuesday.</em>' : 'Can this client <em>get extra care?</em>';\n  byId('servicePrice').textContent = service.duration_min + ' min standard · ' + money(service.price_cents) + ' · At least 30% extra time';\n  byId('modelService').textContent = service.name + ' · ' + money(service.price_cents) + ' / visit';\n  const timing = byId('until').value === '1440' ? '' : ' Finish by ' + time(Number(byId('until').value)) + '.';\n  const reason = service.id === 2 && scenario === 0 && !centralOpened ?\n    'Colour needs 120 min with care. Central has 60 min and Linden has 90 min.' : 'Only visits that fit in full are shown.';\n  byId('explain').textContent = reason + timing;\n  byId('scenario').value = centralOpened ? 'reopened' : String(scenario);\n  byId('qty').textContent = rows.length + ' ' + (rows.length === 1 ? 'location' : 'locations');\n  if (access !== 'invite' || (spent && !waiting)) {\n    const name = access === 'free' ? 'Regular appointment' : spent ? 'Invitation used' : 'Waitlist only';\n    byId('qty').textContent = name;\n    byId('explain').textContent = '';\n    byId('offers').innerHTML = `<article class=\"box\"><h2>${name}</h2>\n      <p>${service.name} · ${service.duration_min} min · ${money(service.price_cents)}</p>\n      <p class=\"pad\">${active ? 'Your existing request is at the receiving salon.' : spent ? 'A new customer needs a separate calendar check.' : policy[access]}</p>\n      <div class=\"actions\">${active ? '<button data-go=\"desk\">Open front desk</button>' :\n        '<button class=\"primary\" data-act=\"fresh\">Try another client</button>'}</div></article>`;\n    return;\n  }\n  const status = active ? '<p>One request is active in this walkthrough. <button data-go=\"desk\">Open front desk</button></p>' :\n    waiting ? '<p>On the Central waitlist. Select a Central offer to leave the list or withdraw at the front desk.</p>' : '';\n  const cards = rows.map(b => {\n    const o = b.offer, pct = Math.floor(o.added_min * 100 / o.base_min);\n    return `<article class=\"offer\">\n      <div class=\"flex\"><span class=\"chip ${b.route.channel}\">${b.route.channel}</span>\n        <span class=\"small\">${b.id > 1 ? 'Priority ' + score(b) + '/100' : b.id ? 'Sister location' : 'Your salon'}</span></div>\n      <h2>${b.name}</h2><p class=\"small muted\">${b.address}</p>\n      <div class=\"flex pad\"><b>${interval(o)}</b><span class=\"price\">${money(o.price_cents)}</span></div>\n      <progress class=\"bar\" aria-hidden=\"true\" value=\"${o.base_min}\" max=\"${o.total_min}\"></progress>\n      <div class=\"flex small\"><span>${o.total_min} min total</span><span class=\"bonus\">+${pct}% time</span></div>\n      <p class=\"pad\">${o.service_name} + ${b.extra} (${o.added_min} min)</p>\n      <p class=\"small muted\">${b.id ? 'Only this location receives your details.' : 'The salon confirms your request.'}</p>\n      ${b.id > 1 ? '<p class=\"small muted\">The partner pays Central a referral fee after completion. No client surcharge.</p>' : ''}\n      <div class=\"actions\"><button class=\"primary\" data-choose=\"${b.id}\" ${active || (waiting && b.id) ? 'disabled' : ''}>Request this time →</button></div>\n    </article>`;\n  }).join('');\n  const canJoin = !active && !waiting;\n  const waitlist = canJoin ? `<article class=\"box\"><span class=\"chip\">Waitlist</span>\n    <h2>${rows.length ? 'Prefer to wait for Central?' : 'No upgraded time fits.'}</h2>\n    <p>Stay with Central. No appointment is held. Review the price and time when a place opens.</p>\n    <div class=\"actions\"><button class=\"primary\" data-act=\"join\">Join the waitlist</button></div></article>` : '';\n  byId('offers').innerHTML = status + cards + waitlist;\n}\n\nfunction metric(name, value) { return `<div class=\"numbers\"><span>${name}</span><b>${value}</b></div>`; }\nfunction renderDesk() {\n  const done = log.filter(x => x.result === 'Completed');\n  const value = done.reduce((s, x) => s + x.offer.price_cents, 0);\n  const fees = done.reduce((sum, b) => sum + (b.id > 1 ? referralFee(b.offer.price_cents, 5, 'EUR') : 0), 0);\n  const attended = done.reduce((s, x) => s + x.offer.total_min, 0);\n  let task = '';\n  if (active) {\n    const o = active.offer;\n    task = `<div class=\"box\"><span class=\"chip ${active.route.channel}\">${active.route.channel}</span>\n      <h2>${active.name}</h2><p>${interval(o)} · ${money(o.price_cents)} · ${o.total_min} min</p>\n      <p class=\"small muted\">${o.service_name} + ${active.extra}${active.recovered ? ' · From waitlist' : ''}</p>\n      ${active.id > 1 ? `<p class=\"pad\">5% · ${money(referralFee(o.price_cents, 5, 'EUR'))} due to Central only if completed.</p>` : ''}\n      <p class=\"pad\">${active.confirmed ? 'Time blocked in the connected calendar. Only the reference and times are recorded.' :\n        collision ? '<span class=\"warning\">This time just filled in the main calendar. Confirmation blocked.</span>' : 'Connected calendar checked. The full interval is free.'}</p>\n      ${!active.confirmed ? `<button data-act=\"conflict\">${collision ? 'Simulate release' : 'Simulate a calendar conflict'}</button>` : ''}\n      ${active.confirmed ?\n        '<div class=\"actions\"><button data-act=\"Salon canceled\">Salon cancels before start</button></div><p class=\"pad\">Simulate the end of this visit.</p><div class=\"actions\"><button class=\"primary\" data-act=\"Completed\">Mark completed</button><button data-act=\"No-show\">No-show</button></div>' :\n        '<p class=\"pad\">Check the main calendar, the professional and the equipment for this entire visit before confirming.</p><div class=\"actions\"><button class=\"primary\" data-act=\"confirm\" ' + (collision ? 'disabled' : '') + '>Confirm</button><button data-act=\"Declined\">Decline</button><button data-act=\"Expired\">Let hold expire</button></div>'}\n      <div class=\"actions\"><button data-act=\"Client canceled\">Client cancels</button></div></div>`;\n  } else if (waiting) {\n    const used = log.some(x => x.id === 0 && ['Completed', 'No-show'].includes(x.result));\n    task = `<div class=\"box\"><span class=\"chip\">Central</span><h2>Waiting for a chair</h2>\n      <p>${used ? 'Central has used its sample slot. Reset the demo to start again.' : 'Simulate an opening at Central, then select the time as the client.'}</p>\n      <div class=\"actions\">${used ? '' : '<button data-act=\"open\" class=\"primary\">Open a chair</button>'}<button data-act=\"withdraw\">Withdraw</button></div></div>`;\n  } else {\n    task = '<button class=\"primary\" data-go=\"client\">Start another client →</button>';\n  }\n  const heading = active ? (active.confirmed ? 'Visit confirmed.' : 'Decision needed.') : waiting ? 'On the waitlist.' : log.length ? log[log.length - 1].result + '.' : 'No open request.';\n  byId('desk').innerHTML = `<div class=\"split\"><div><span class=\"label\">Receiving salon</span><h1 id=\"dt\">${heading}</h1>\n    ${task}\n    ${log.length ? `<ul class=\"history\">${log.slice(-5).reverse().map(x => `<li><b>${x.result}</b> · ${x.offer.service_name} · ${x.name}</li>`).join('')}</ul>` : ''}\n    </div><div class=\"note\"><span class=\"label\">Demo session · All locations</span><h2>Completed service value</h2>\n      <p class=\"figure\">${money(value)}</p>\n      ${metric('Completed visits', done.length)}\n      ${metric('Value per completed hour', attended ? money(Math.round(60 * value / attended)) : '—')}\n      ${metric('Extra minutes delivered', done.reduce((s, x) => s + x.minutes, 0))}\n      ${metric('Completed from waitlist', done.filter(x => x.recovered).length)}\n      ${metric('Partner fees due to Central', money(fees))}\n      ${metric('Discount given', money(0))}\n      <p class=\"pad small muted\">Only completions count. A 5% referral fee is shown for partner visits. The salons settle directly. In the app, each owner sees their own salon’s value.</p>\n      <div class=\"actions\"><button data-go=\"value\">Test the economics →</button></div>\n    </div></div>`;\n}\nfunction calc() {\n  const share = byId('share').valueAsNumber;\n  byId('percent').textContent = share + '%';\n  const fields = ['visits', 'base', 'extra', 'fixed', 'lost', 'fee'].map(byId);\n  if (fields.some(el => !el.validity.valid || !Number.isFinite(el.valueAsNumber))) {\n    byId('calc').textContent = 'Enter valid amounts and at least one completed visit.';\n    return;\n  }\n  const [n, base, extra, fixed, lost] = fields.map((el, i) => Math.round(el.valueAsNumber * (i ? 100 : 1)));\n  const fee = referralFee(service.price_cents, byId('fee').valueAsNumber, 'EUR');\n  const { net, estimated, threshold, minimum: visitsNeeded, serviceValue, margin } = contribution({\n    n, share, price: service.price_cents, base, extra, fixed, lost, fee,\n  });\n  let minimum = 'No positive margin';\n  if (threshold !== null) {\n    minimum = threshold > 1 ? 'Over 100% at this visit volume' : Math.ceil(threshold * 1000 - 1e-10) / 10 + '%';\n  }\n  byId('calc').innerHTML = `<span class=\"label\">Modeled contribution change</span>\n    <p class=\"figure\">${money(net)}</p>\n    ${metric('Completed service value', money(serviceValue))}\n    ${metric('Additional visits assumed', String(Number((n * share / 100).toFixed(2))))}\n    ${metric('Contribution from additional visits', money(estimated))}\n    ${metric('Upgrade cost across all visits', money(n * extra))}\n    ${metric('Referral fees on completed visits', money(n * fee))}\n    ${metric('Margin displaced', money(lost))}\n    ${metric('Fixed cost', money(fixed))}\n    ${metric('Break-even share', minimum)}\n    ${visitsNeeded !== null && visitsNeeded <= n ? metric('Additional visits to break even', visitsNeeded + ' of ' + n) : ''}\n    <p class=\"small muted pad\">${margin <= 0 ? 'There is no positive margin on an additional service.' :\n      net < 0 ? 'This scenario loses money.' : net === 0 ? 'This scenario breaks even.' : 'Positive only under these assumptions.'} No measured lift or payments.</p>`;\n}\n\nfunction show(tab, move = true) {\n  current = tab;\n  renderOffers();\n  renderDesk();\n  calc();\n  document.querySelectorAll('[data-tab]').forEach(btn => {\n    const selected = btn.dataset.tab === tab;\n    btn.setAttribute('aria-pressed', String(selected));\n    byId(btn.dataset.tab).hidden = !selected;\n    btn.classList.toggle('dot', Boolean(btn.dataset.tab === 'desk' && (active || waiting)));\n  });\n  if (move) {\n    const heading = byId(tab).querySelector('h1');\n    heading.tabIndex = -1;\n    heading.focus({ preventScroll: true });\n    window.scrollTo(0, 0);\n  }\n}\n\nbyId('demo').addEventListener('click', e => {\n  const b = e.target.closest('button');\n  if (!b || b.disabled) return;\n  const { tab, go, choose, act } = b.dataset;\n  if (b.id === 'reset') {\n    location.reload();\n    return;\n  }\n  if (act === 'fresh' || (go === 'client' && spent && !waiting && !active)) {\n    access = 'invite';\n    spent = false;\n    collision = false;\n    return show('client');\n  }\n  if (act === 'conflict' && active && !active.confirmed) {\n    collision = !collision;\n    return show('desk', false);\n  }\n  if (tab || go) return show(tab || go);\n  if (choose !== undefined) {\n    const option = options().find(a => a.id === Number(choose));\n    if (!option || active || (waiting && option.id)) return;\n    active = { ...option, recovered: waiting, confirmed: false };\n    collision = false;\n    spent = true;\n    waiting = false;\n  } else if (act === 'join' && !spent && access === 'invite') {\n    waiting = true;\n    spent = true;\n  }\n  else if (act === 'withdraw') waiting = false;\n  else if (act === 'open') {\n    centralOpened = true;\n    return show('client');\n  } else if (act === 'confirm') {\n    if (collision || !active) return;\n    active.confirmed = true;\n  }\n  else if (active) {\n    if (['Completed', 'No-show', 'Salon canceled'].includes(act) && !active.confirmed) return;\n    if (active.id > 1) {\n      if (act === 'Completed') shops[active.id].completed++;\n      if (act === 'Expired' || act === 'Declined' || act === 'Salon canceled') shops[active.id].missed++;\n    }\n    log.push({ ...active, result: act });\n    active = null;\n  }\n  show('desk');\n});\nbyId('access').addEventListener('change', e => {\n  access = e.target.value;\n  show('client', false);\n});\nbyId('scenario').addEventListener('change', e => {\n  scenario = Number(e.target.value);\n  centralOpened = false;\n  renderOffers();\n  byId('announce').textContent = byId('qty').textContent;\n});\nbyId('until').addEventListener('change', () => show('client', false));\nbyId('service').addEventListener('change', () => {\n  service = catalog.find(item => item.id === Number(byId('service').value));\n  byId('base').value = service.base;\n  byId('extra').value = service.extra;\n  byId('fixed').value = 60;\n  byId('lost').value = 0;\n  show('client', false);\n});\nbyId('value').addEventListener('input', calc);\nshow(current, false);\nreturn {  };\n})();\n";
+return { SHELL, SCRIPT };
+})();
 
-async function team(c, salon, link = '') {
-  const t = c.t;
-  const { results: users } = await c.db.prepare('SELECT id, email, role FROM users WHERE salon_id = ? ORDER BY id').bind(salon.id).all();
-  const { results: invites } = await c.db.prepare("SELECT token_hash, email FROM account_tokens WHERE salon_id = ? AND kind = 'invite' AND used_at IS NULL AND expires_at > ?").bind(salon.id,nowSec(c)).all();
-  return page(appPage(c,{title:t('Team'), current:'/app/team',body:html`<h1>${t('Team')}</h1>
-    <p class="lead">${t('Staff can manage appointments and blocked times. Billing, exports and business settings stay with the owner.')}</p>
-    ${link ? html`<div class="notice notice-ok"><p>${t('Invitation ready. Send this private link to your colleague.')}</p><input aria-label="${t('Invitation link')}" value="${link}" readonly></div>` : ''}
-    <section class="panel"><h2>${t('Invite a colleague')}</h2><form method="post" action="/app/team"><div class="field"><label for="email">${t('Email')}</label><input id="email" name="email" type="email" maxlength="254" required></div><button class="btn btn-primary">${t('Invite a colleague')}</button></form></section>
-    <ul class="requests">${users.map((u)=>html`<li class="request"><div class="request-top"><span>${u.email} · ${u.role === 'owner' ? t('Owner') : t('Staff')}</span>${u.role === 'staff' ? html`<form method="post" action="/app/team/${u.id}/remove" data-confirm="${t('Remove this colleague?')}"><button class="btn btn-outline">${t('Remove')}</button></form>`:''}</div></li>`)}</ul>
-    ${invites.length ? html`<h2>${t('Pending invitations')}</h2><ul class="requests">${invites.map((i)=>html`<li class="request"><div class="request-top"><span>${i.email}</span><form method="post" action="/app/team/revoke"><input type="hidden" name="token" value="${i.token_hash}"><button class="btn btn-outline">${t('Remove')}</button></form></div></li>`)}</ul>`:''}
-  `}));
-}
+// src/routes/network-demo.js
+const __m64 = (() => {
+// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+// Both entry points use the same assets. The hosted page loads same-origin CSS and JS.
+const { SHELL, SCRIPT } = __m63;
+const { HttpError } = __m6;
 
-async function invite(c, salon) {
-  if (salon.is_demo) throw new HttpError(403,'This action is not available in the demo.');
-  if (!await hit(c.db,`team-invite:${salon.id}`,10,3600,nowSec(c))) throw new HttpError(429,'Too many attempts. Please try again in an hour.');
-  const f=new FormReader(await readForm(c.request),c.t); const email=f.email('email');
-  if (!f.ok) throw new HttpError(400,'Enter a valid email address.');
-  const {n}=await c.db.prepare('SELECT COUNT(*) AS n FROM users WHERE salon_id = ?').bind(salon.id).first();
-  const exists=await c.db.prepare('SELECT 1 AS ok FROM users WHERE email = ?').bind(email).first();
-  if(n>=10 || exists) throw new HttpError(409,'This email is already registered or the team is full.');
-  const link=await issueAccountToken(c,{salon_id:salon.id,email,locale:c.locale},'invite');
-  deliverSoon(c); return team(c,salon,link);
-}
+const style = /<style>([\s\S]+?)<\/style>/.exec(SHELL);
+const hosted = SHELL.replace(style[0], '<link rel="stylesheet" href="/demo/network.css">')
+  .replace('<script>/* DEMO_SCRIPT */</script>', '<script src="/demo/network.js" defer></script>')
+  .replace('id="demo"', 'id="demo" data-start="partners"');
 
-async function remove(c,salon) {
-  const id=toId(c.params.id);
-  await writeWithEvent(c.db,salon.id,'team.removed',{id},()=>[c.db.prepare("DELETE FROM users WHERE id = ? AND salon_id = ? AND role = 'staff'").bind(id,salon.id)],{condition:'changes() = 1',at:()=>c.now});
-  return redirect('/app/team');
-}
-
-async function join(c) {
-  const token=await accountToken(c,'invite');
-  if(!token) throw new HttpError(410,'This request link is not valid.');
-  const t=c.t; let errors={};
-  if(c.request.method==='POST') {
-    if(!await hit(c.db,await limiterKey('join',c.ip),10,3600,nowSec(c))) throw new HttpError(429,'Too many attempts. Please try again in an hour.');
-    const f=new FormReader(await readForm(c.request),c.t); const password=f.password('password'); errors=f.errors;
-    if(f.ok) {
-      const pw=await createPasswordRecord(password,c.config.pbkdf2Iterations,c.config.authPepper);
-      try {
-        const result=await writeWithEvent(c.db,token.salon_id,'team.joined',{},()=>[
-          c.db.prepare(`INSERT INTO users (salon_id,email,pass_hash,pass_salt,pass_iter,pass_peppered,created_at,locale,role,email_verified_at)
-            SELECT ?,?,?,?,?,?,?,?,'staff',? WHERE EXISTS (SELECT 1 FROM account_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?)
-            AND (SELECT COUNT(*) FROM users WHERE salon_id = ?) < 10`)
-            .bind(token.salon_id,token.email,pw.pass_hash,pw.pass_salt,pw.pass_iter,pw.pass_peppered,c.now.toISOString(),c.locale,c.now.toISOString(),token.token_hash,nowSec(c),token.salon_id),
-          c.db.prepare('UPDATE account_tokens SET used_at = ? WHERE token_hash = ? AND changes() = 1').bind(nowSec(c),token.token_hash),
-        ],{condition:'changes() = 1',at:()=>c.now});
-        if(result[0].meta.changes!==1) throw new Error('Used invitation');
-      } catch { throw new HttpError(409,'This email is already registered or the team is full.'); }
-      const user=await c.db.prepare('SELECT id FROM users WHERE email = ? AND salon_id = ?').bind(token.email,token.salon_id).first();
-      return redirect('/app',{cookies:[await startSession(c.db,user.id,{secure:c.secure,now:c.now})]});
-    }
+function registerNetworkDemo(r) {
+  function asset(path, type, content, headers = {}) {
+    r.get(path, (c) => {
+      if (!c.config.demoEnabled) throw new HttpError(404, 'There is nothing at this address.');
+      return new Response(content, { headers: { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-cache', ...headers } });
+    });
   }
-  return page(sitePage(c,{title:t('Join the salon team'),bare:true,body:html`<section class="wrap narrow section"><h1>${t('Join the salon team')}</h1><p>${token.email}</p>${formErrors(c,errors)}<form method="post" action="/join/${c.params.token}"><div class="field"><label for="password">${t('New password')}</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="200" required></div><button class="btn btn-primary">${t('Create account')}</button></form></section>`}),Object.keys(errors).length?400:200);
+  asset('/demo/network', 'text/html', hosted);
+  asset('/demo/network.css', 'text/css', style[1]);
+  asset('/demo/network.js', 'text/javascript', SCRIPT);
+  asset('/dist/RRN_Demo_EN.html', 'text/html', SHELL.replace('/* DEMO_SCRIPT */', () => SCRIPT),
+    { 'content-disposition': 'attachment; filename="RRN_Demo_EN.html"' });
 }
-
-async function verifyPage(c) {
-  const user=await c.getUser(); if(!user)return redirect('/login');
-  c.useLocale(user.locale);
-  if(user.email_verified_at || user.salon.is_demo)return redirect('/app');
-  if(c.request.method==='POST' && c.mail.provider) {
-    if(await hit(c.db,`verify:${user.id}`,3,3600,nowSec(c))) {
-      await issueAccountToken(c,{id:user.id,salon_id:user.salon.id,email:user.email,locale:user.locale},'verify');deliverSoon(c);
-    }
-  }
-  const t=c.t;
-  return page(sitePage(c,{title:t('Verify your email'),bare:true,body:html`<section class="wrap narrow section"><h1>${t('Verify your email')}</h1><p>${t('Check your inbox and confirm your email before opening your dashboard.')}</p><p>${user.email}</p>
-    ${c.request.method==='POST'?notice('info',t('Check your inbox.')):''}<form method="post" action="/verify"><button class="btn btn-primary">${t('Resend email')}</button></form><form method="post" action="/logout"><button class="btn btn-link">${t('Log out')}</button></form></section>`}));
-}
-
-async function verifyToken(c) {
-  const token=await accountToken(c,'verify');if(!token)throw new HttpError(410,'This request link is not valid.');
-  if(c.request.method==='POST') {
-    const result=await c.db.batch([
-      c.db.prepare(`UPDATE users SET email_verified_at = ? WHERE id = ? AND email = ? AND EXISTS (SELECT 1 FROM account_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?)`)
-        .bind(c.now.toISOString(),token.user_id,token.email,token.token_hash,nowSec(c)),
-      c.db.prepare('UPDATE account_tokens SET used_at = ? WHERE token_hash = ? AND changes() = 1').bind(nowSec(c),token.token_hash),
-    ]);
-    if(!result[0].meta.changes)throw new HttpError(410,'This request link is not valid.');
-    return redirect('/app');
-  }
-  const t=c.t;
-  return page(sitePage(c,{title:t('Verify your email'),bare:true,body:html`<section class="wrap narrow section"><h1>${t('Verify your email')}</h1><p>${token.email}</p><form method="post" action="/verify/${c.params.token}"><button class="btn btn-primary">${t('Verify your email')}</button></form></section>`}));
-}
-
-async function account(c,salon) {
-  const t=c.t;
-  if(c.request.method==='POST') {
-    if(!await hit(c.db,`account:${c.user.id}`,10,3600,nowSec(c)))throw new HttpError(429,'Too many attempts. Please try again in an hour.');
-    const f=new FormReader(await readForm(c.request),t);
-    const locale=f.raw('locale');if(!isLocale(locale))throw new HttpError(400,'Choose a language from the list.');
-    if(f.raw('password')) {
-      const user=await c.db.prepare('SELECT * FROM users WHERE id = ?').bind(c.user.id).first();
-      if(salon.is_demo || !await verifyPassword(f.raw('current'),user,c.config.authPepper))throw new HttpError(400,'That is not your current password.');
-      const password=f.password('password');if(!f.ok)throw new HttpError(400,'Choose a valid option.');
-      const pw=await createPasswordRecord(password,c.config.pbkdf2Iterations,c.config.authPepper);
-      if (!await replacePassword(c.db,user,pw)) throw new HttpError(409,'That is not your current password.');
-      await c.db.prepare('UPDATE users SET locale = ?, notify_email = ? WHERE id = ?').bind(locale,f.checkbox('notify')?1:0,user.id).run();
-      return redirect('/app/account?ok=saved',{cookies:[await startSession(c.db,user.id,{secure:c.secure,now:c.now})]});
-    }
-    await c.db.prepare('UPDATE users SET locale = ?, notify_email = ? WHERE id = ?').bind(locale,f.checkbox('notify')?1:0,c.user.id).run();
-    return redirect('/app/account?ok=saved');
-  }
-  return page(appPage(c,{title:t('My account'),current:'/app/account',body:html`<h1>${t('My account')}</h1><p>${c.user.email}</p>${c.url.searchParams.has('ok')?notice('ok',t('Settings saved.')):''}
-    <form class="panel" method="post" action="/app/account"><div class="field"><label for="locale">${t('Language')}</label><select id="locale" name="locale">${LOCALES.map((l)=>html`<option value="${l}"${l===c.locale?html` selected`:''}>${LOCALE_NAMES[l]}</option>`)}</select></div>
-    <label class="check"><input type="checkbox" name="notify"${c.user.notify_email?html` checked`:''}> ${t('Email notifications')}</label>
-    <div class="field"><label for="current">${t('Current password')}</label><input id="current" name="current" type="password" autocomplete="current-password" maxlength="200"></div>
-    <div class="field"><label for="password">${t('New password')} ${t('(optional)')}</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="200"></div><button class="btn btn-primary">${t('Save')}</button></form>`}));
-}
-
-function registerTeam(r) {
-  r.get('/app/team',protectedRoute(team,true));r.post('/app/team',protectedRoute(invite,true));r.post('/app/team/:id/remove',protectedRoute(remove,true));
-  r.post('/app/team/revoke',protectedRoute(async(c,s)=>{const f=await readForm(c.request);await c.db.prepare("DELETE FROM account_tokens WHERE token_hash = ? AND salon_id = ? AND kind = 'invite'").bind(f.get('token')||'',s.id).run();return redirect('/app/team');},true));
-  r.get('/join/:token',join);r.post('/join/:token',join);
-  r.get('/verify',verifyPage);r.post('/verify',verifyPage);r.get('/verify/:token',verifyToken);r.post('/verify/:token',verifyToken);
-  r.get('/app/account',protectedRoute(account));r.post('/app/account',protectedRoute(account));
-}
-return { registerTeam };
+return { registerNetworkDemo };
 })();
 
 // src/billing-state.js
-const __m56 = (() => {
+const __m65 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Signed events are notifications, not an authority for granting paid access.
 // Production re-reads the subscription from the provider, validates its plan,
 // isolates its owner and commits event deduplication and state in one transaction.
 const { parseWebhook } = __m2;
-const { writeWithEvent } = __m22;
+const { writeWithEvent } = __m26;
 
 async function currentSubscription(c, update) {
   const b = c.billing;
   if (!b.apiKey) return update; // Local signed fixtures; production readiness forbids this.
   if (!update.subscriptionId || !/^[A-Za-z0-9_-]{1,100}$/.test(update.subscriptionId)) throw new Error('Invalid subscription identifier');
   const base = b.provider === 'stripe' ? 'https://api.stripe.com/v1/subscriptions/' : 'https://api.lemonsqueezy.com/v1/subscriptions/';
+  // Lemon Squeezy follows JSON:API and requires its media type on every request.
+  const accept = b.provider === 'stripe' ? 'application/json' : 'application/vnd.api+json';
   const response = await c.fetch(base + encodeURIComponent(update.subscriptionId), {
-    headers: { authorization: `Bearer ${b.apiKey}`, accept: 'application/json' },
+    headers: { authorization: `Bearer ${b.apiKey}`, accept },
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) throw new Error(`Subscription verification failed (${response.status})`);
@@ -11581,18 +14028,19 @@ return { applyBillingEvent };
 })();
 
 // src/demo.js
-const __m57 = (() => {
+const __m66 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // "Try the live demo": a private sample salon for one visitor, with services,
 // upgrades, quiet hours, a few client requests and matching results. It is
 // marked as a demo (no emails, no billing) and deleted after 24 hours.
 
 const { randomToken, shortRef } = __m1;
-const { appendEvent } = __m22;
+const { appendEvent } = __m26;
 const { localNow, fmtTime } = __m9;
-const { seed } = __m26;
+const { holdDeadline } = __m25;
+const { seed } = __m33;
 const { computeOffers } = __m8;
-const { TEMPLATES } = __m46;
+const { TEMPLATES } = __m51;
 const { CONSENT_VERSION } = __m0;
 
 const CLIENTS = [
@@ -11633,8 +14081,10 @@ async function createDemoSalon(db, { t, now, timezone }) {
       db.prepare('INSERT INTO services (salon_id, name, duration_min, price_cents, created_at) VALUES (?, ?, ?, ?, ?)').bind(salonId, t(name), minutes, template.demoPrices[i], stamp),
     );
   });
-  template.upgrades.forEach(([name, minutes]) => {
-    statements.push(db.prepare('INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at) VALUES (?, NULL, ?, ?, ?)').bind(salonId, t(name), minutes, stamp));
+  template.upgrades.forEach(([name, minutes], i) => {
+    statements.push(db.prepare(`INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at)
+      VALUES (?, (SELECT id FROM services WHERE salon_id = ? ORDER BY id LIMIT 1 OFFSET ?), ?, ?, ?)`)
+      .bind(salonId, salonId, i, t(name), minutes, stamp));
   });
   for (const [weekday, start, end, capacity] of [
     [1, 600, 720, 1],
@@ -11652,7 +14102,7 @@ async function createDemoSalon(db, { t, now, timezone }) {
 
   // Sample client requests, made by the engine itself so they follow every rule.
   const services = (await db.prepare('SELECT id, name, duration_min, price_cents, active FROM services WHERE salon_id = ? ORDER BY id').bind(salonId).all()).results;
-  const upgrades = (await db.prepare('SELECT id, name, added_min, active, service_id FROM upgrades WHERE salon_id = ? ORDER BY id').bind(salonId).all()).results;
+  const upgrades = (await db.prepare('SELECT id, name, added_min, active, service_id, stackable, needs_review FROM upgrades WHERE salon_id = ? ORDER BY id').bind(salonId).all()).results;
   const windows = (await db.prepare('SELECT id, weekday, start_min, end_min, capacity FROM windows WHERE salon_id = ?').bind(salonId).all()).results;
   const local = localNow(timezone, now);
   const busy = [];
@@ -11673,13 +14123,14 @@ async function createDemoSalon(db, { t, now, timezone }) {
       .prepare(
         `INSERT INTO requests (salon_id, token, ref, kind, status, service_id, service_name, base_min, added_min, total_min, uplift_pct,
            upgrades_json, standard_price_cents, price_cents, currency, slot_date, start_min, end_min, capacity, client_name, client_contact,
-           consent_at, consent_version, created_at, decided_at, locale)
-         VALUES (?, ?, ?, 'offer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           consent_at, consent_version, created_at, decided_at, locale, hold_expires_at, notice_min)
+         VALUES (?, ?, ?, 'offer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT cancel_notice_min FROM salons WHERE id = ?))`,
       )
       .bind(
         salonId, randomToken(24), ref, status, offer.service_id, offer.service_name, offer.base_min, offer.added_min, offer.total_min,
         offer.uplift_pct, JSON.stringify(offer.upgrades), offer.standard_price_cents, offer.price_cents, currency, offer.slot_date,
         offer.start_min, offer.end_min, offer.capacity, name, contact, stamp, CONSENT_VERSION, stamp, status === 'confirmed' ? stamp : null, t.locale,
+        status === 'pending' ? holdDeadline({ timezone, hold_hours: 24 }, offer, now) : null, salonId,
       )
       .run();
     await appendEvent(
@@ -11720,21 +14171,21 @@ return { createDemoSalon };
 })();
 
 // src/routes/extras.js
-const __m58 = (() => {
+const __m67 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Salon calendar feed, payment-provider webhook, and the live demo.
 
 const { HttpError, readForm, readLimited, redirect, jsonResponse } = __m6;
 const { isLocale, translator } = __m18;
 const { isValidTimeZone, localNow, addDays, localToUtc } = __m9;
-const { calendar } = __m29;
+const { calendar } = __m37;
 const { parseUpgrades } = __m10;
-const { applyBillingEvent } = __m56;
+const { applyBillingEvent } = __m65;
 const { verifyLemonSqueezy, verifyStripe, parseWebhook } = __m2;
-const { createDemoSalon } = __m57;
+const { createDemoSalon } = __m66;
 const { startSession } = __m11;
-const { hit, limiterKey } = __m23;
-const { nowSec } = __m39;
+const { hit, limiterKey } = __m22;
+const { nowSec } = __m21;
 
 /** GET /cal/<token>.ics: confirmed appointments for the salon's own calendar app. */
 async function salonCalendar(c) {
@@ -11828,7 +14279,7 @@ return { registerExtras };
 })();
 
 // src/app.js
-const __m59 = (() => {
+const __m68 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // The whole application as one Web-standard handler: Request in, Response out.
 // It runs unchanged on Cloudflare Workers (worker.js) and on Node (local.js).
@@ -11843,28 +14294,35 @@ const { translator, negotiate, isLocale } = __m18;
 const { mailConfig } = __m3;
 const { billingConfig } = __m2;
 const { withLang } = __m20;
-const { registerPublic } = __m40;
-const { registerAuth } = __m43;
-const { registerApp } = __m50;
-const { registerAdmin } = __m52;
-const { registerTeam } = __m55;
-const { registerOperations } = __m54;
-const { registerExtras } = __m58;
-const { errorView } = __m37;
-const { dailyMaintenance } = __m25;
+const { registerRecovery } = __m28;
+const { registerPublic } = __m45;
+const { registerAuth } = __m48;
+const { registerApp } = __m55;
+const { registerAdmin } = __m57;
+const { registerNetwork } = __m59;
+const { registerTeam } = __m60;
+const { registerOperations } = __m62;
+const { registerNetworkDemo } = __m64;
+const { registerExtras } = __m67;
+const { errorView } = __m43;
+const { dailyMaintenance } = __m32;
+const { useAuditSecret } = __m26;
 
 const router = new Router();
 registerPublic(router);
+registerRecovery(router);
+registerNetworkDemo(router);
 registerAuth(router);
 registerApp(router);
 registerAdmin(router);
 registerExtras(router);
 registerOperations(router);
 registerTeam(router);
+registerNetwork(router);
 
-const STATIC_PATHS = new Set(['/static/app.css', '/static/app.js', '/favicon.svg', '/robots.txt', '/sitemap.xml', '/og.png', '/apple-touch-icon.png']);
+const STATIC_PATHS = new Set(['/demo/network', '/demo/network.css', '/demo/network.js', '/dist/RRN_Demo_EN.html', '/static/app.css', '/static/app.js', '/favicon.svg', '/robots.txt', '/sitemap.xml', '/og.png', '/apple-touch-icon.png']);
 // Server-to-server calls carry no browser Origin; they authenticate by signature instead.
-const NO_ORIGIN_CHECK = new Set(['/billing/webhook']);
+const NO_ORIGIN_CHECK = new Set(['/billing/webhook', '/api/unavailable']);
 
 /**
  * createApp({ db, env, clock, fetchImpl })
@@ -11875,6 +14333,7 @@ const NO_ORIGIN_CHECK = new Set(['/billing/webhook']);
  */
 function createApp({ db, env = {}, clock = () => new Date(), fetchImpl = globalThis.fetch }) {
   const config = loadConfig(env);
+  useAuditSecret(db, config.authPepper);
   const mail = mailConfig(env);
   const billing = billingConfig(env);
   const deployment = readiness(env);
@@ -11962,7 +14421,7 @@ function createApp({ db, env = {}, clock = () => new Date(), fetchImpl = globalT
       if (err instanceof HttpError) {
         return htmlResponse(errorView(c, err.status, err.message), { status: err.status });
       }
-      const safePath = url.pathname.replace(/\/(r|reset|verify|join|cal)\/[^/]+/g, '/$1/[private]');
+      const safePath = url.pathname.replace(/\/(r|reset|verify|join|cal|claim|connect)\/[^/]+/g, '/$1/[private]');
       console.error('Unhandled error', method, safePath, err?.name || 'Error');
       try {
         await db
@@ -12001,13 +14460,13 @@ return { createApp };
 })();
 
 // worker.js
-const __m60 = (() => {
+const __m69 = (() => {
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 // Cloudflare Workers entry point.
 // Bindings: DB (a D1 database). Variables: see src/config.js. ADMIN_KEY must be a Secret.
 
-const { createApp } = __m59;
-const { dailyMaintenance } = __m25;
+const { createApp } = __m68;
+const { dailyMaintenance } = __m32;
 const { ensureSchema } = __m7;
 const { mailConfig } = __m3;
 const { loadConfig } = __m0;
@@ -12038,4 +14497,4 @@ const __default = {
 return { default: __default };
 })();
 
-export default __m60.default;
+export default __m69.default;

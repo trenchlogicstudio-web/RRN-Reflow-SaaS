@@ -274,6 +274,89 @@ CREATE TABLE IF NOT EXISTS account_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_account_tokens_user ON account_tokens(user_id, kind);
 `,
+  4: `
+CREATE TABLE routes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  target_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  source_service INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  target_service INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  channel TEXT NOT NULL CHECK(channel IN ('relay','nexus')),
+  service_name TEXT NOT NULL, currency TEXT NOT NULL, timezone TEXT NOT NULL,
+  base_min INTEGER NOT NULL, price_cents INTEGER NOT NULL,
+  source_slug TEXT NOT NULL, target_slug TEXT NOT NULL,
+  source_name TEXT NOT NULL, target_name TEXT NOT NULL,
+  source_address TEXT NOT NULL, target_address TEXT NOT NULL,
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL, approved_at TEXT,
+  CHECK(source_id <> target_id),
+  UNIQUE(source_service, target_id)
+);
+CREATE INDEX idx_routes_source ON routes(source_id);
+CREATE INDEX idx_routes_target ON routes(target_id);
+ALTER TABLE requests ADD COLUMN channel TEXT NOT NULL DEFAULT 'reflow' CHECK(channel IN ('reflow','relay','nexus'));
+ALTER TABLE requests ADD COLUMN source_id INTEGER REFERENCES salons(id) ON DELETE SET NULL;
+ALTER TABLE requests ADD COLUMN route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL;
+ALTER TABLE requests ADD COLUMN recovered_at TEXT;
+ALTER TABLE requests ADD COLUMN submission_id TEXT;
+CREATE UNIQUE INDEX idx_requests_submission ON requests(salon_id,submission_id);
+CREATE INDEX idx_requests_sent ON requests(source_id, created_at);
+CREATE INDEX idx_requests_channel ON requests(salon_id, channel, created_at);
+`,
+  5: `
+CREATE TABLE route_blocks (
+  target_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  source_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (target_id, source_id)
+);
+CREATE INDEX idx_routes_waiting ON routes(source_id, target_id, approved_at);
+ALTER TABLE events ADD COLUMN alg INTEGER NOT NULL DEFAULT 1 CHECK (alg IN (1, 2));
+`,
+  6: `
+ALTER TABLE upgrades ADD COLUMN stackable INTEGER NOT NULL DEFAULT 0 CHECK (stackable IN (0, 1));
+ALTER TABLE upgrades ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0 CHECK (needs_review IN (0, 1));
+UPDATE upgrades SET service_id = (SELECT MIN(s.id) FROM services s WHERE s.salon_id = upgrades.salon_id)
+  WHERE service_id IS NULL AND (SELECT COUNT(*) FROM services s WHERE s.salon_id = upgrades.salon_id) = 1;
+UPDATE upgrades SET needs_review = 1 WHERE service_id IS NULL;
+ALTER TABLE windows ADD COLUMN service_id INTEGER REFERENCES services(id) ON DELETE CASCADE;
+ALTER TABLE requests ADD COLUMN notice_min INTEGER;
+UPDATE requests SET notice_min = (SELECT s.cancel_notice_min FROM salons s WHERE s.id = requests.salon_id) WHERE kind = 'offer';
+ALTER TABLE routes ADD COLUMN target_service_name TEXT;
+UPDATE routes SET target_service_name = service_name;
+`,
+  7: `
+ALTER TABLE salons ADD COLUMN connector_id TEXT;
+ALTER TABLE salons ADD COLUMN calendar_bound TEXT;
+CREATE UNIQUE INDEX idx_connector ON salons(connector_id);
+CREATE TABLE rescue_passes (
+  digest TEXT PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  service_id INTEGER NOT NULL, terms TEXT NOT NULL, contact_key TEXT NOT NULL, issued_at TEXT NOT NULL,
+  requested_date TEXT NOT NULL, requested_start INTEGER NOT NULL, proof TEXT NOT NULL, event_key TEXT,
+  expires_at TEXT NOT NULL, used_at TEXT, destination INTEGER,
+  UNIQUE(salon_id,event_key)
+);
+CREATE INDEX idx_pass_user ON rescue_passes(contact_key, salon_id, used_at);
+ALTER TABLE requests ADD COLUMN pass_digest TEXT;
+CREATE UNIQUE INDEX idx_used_pass ON requests(pass_digest);
+ALTER TABLE requests ADD COLUMN referral_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE requests ADD COLUMN settled_at TEXT;
+ALTER TABLE routes ADD COLUMN fee_percent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE routes ADD COLUMN target_min INTEGER;
+ALTER TABLE routes ADD COLUMN target_cents INTEGER;
+UPDATE routes SET target_min = base_min, target_cents = price_cents;
+CREATE TABLE partner_intros (
+  digest TEXT PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL, peer_id INTEGER REFERENCES salons(id) ON DELETE CASCADE,
+  UNIQUE(salon_id, peer_id)
+);
+CREATE TABLE calendar_entries (
+  event_id TEXT PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
+  calendar_hash TEXT NOT NULL, start_at TEXT NOT NULL, end_at TEXT NOT NULL,
+  state TEXT NOT NULL, touched TEXT NOT NULL, UNIQUE(request_id,revision)
+);
+CREATE INDEX idx_calendar_sync ON calendar_entries(state,touched);
+`,
 };
 
 export const SCHEMA_VERSION = Math.max(1, ...Object.keys(MIGRATIONS).map(Number));
@@ -299,6 +382,7 @@ async function currentVersion(db) {
 export async function ensureSchema(db) {
   if (ready.has(db)) return;
   let version = await currentVersion(db);
+  if (!Number.isInteger(version) || version < 0 || version > SCHEMA_VERSION) throw new Error('Incompatible schema version');
   if (version < 1) {
     await db.batch(schemaStatements().map((s) => db.prepare(s)));
     version = 1;

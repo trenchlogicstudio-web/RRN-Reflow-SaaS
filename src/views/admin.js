@@ -22,8 +22,6 @@ export function adminLoginView(c, { error = '' } = {}) {
   return sitePage(c, { title: 'Operator', body, bare: true });
 }
 
-const pct = (a, b) => (b > 0 ? `${Math.round((a / b) * 100)}%` : '–');
-
 export function adminView(c, { totals, salons, interest, funnel, billing, outbox, errors, resetLink = null }) {
   const t = c.t;
   const body = html`<div class="wrap">
@@ -43,20 +41,21 @@ ${
 }
 <dl class="ledger">
   <div><dt>Salons</dt><dd>${totals.salons}</dd></div>
-  <div><dt>Ready to take requests</dt><dd>${totals.ready}</dd></div>
+  <div><dt>Salons with services, upgrades and hours</dt><dd>${totals.ready}</dd></div>
   <div><dt>Requests received</dt><dd>${totals.offers}</dd></div>
   <div><dt>Confirmed</dt><dd>${totals.confirmed}</dd></div>
 </dl>
 
 <section class="panel">
   <h2>Last 30 days, all salons</h2>
+  <p class="small muted">Each opening of a page counts as one view.</p>
   <section class="table-wrap" tabindex="0" aria-label="Last 30 days, all salons"><table class="list">
-    <thead><tr><th scope="col">Page visits</th><th scope="col">Saw upgraded times</th><th scope="col">Requests</th><th scope="col">Confirmed</th><th scope="col">Waitlist</th></tr></thead>
+    <thead><tr><th scope="col">Salon page views</th><th scope="col">Offer page views</th><th scope="col">Requests</th><th scope="col">Confirmed</th><th scope="col">Waitlist</th></tr></thead>
     <tbody><tr>
       <td class="num">${funnel.view}</td>
-      <td class="num">${funnel.offers} <span class="muted small">${pct(funnel.offers, funnel.view)}</span></td>
-      <td class="num">${funnel.request} <span class="muted small">${pct(funnel.request, funnel.offers)}</span></td>
-      <td class="num">${funnel.confirmed} <span class="muted small">${pct(funnel.confirmed, funnel.request)}</span></td>
+      <td class="num">${funnel.offers}</td>
+      <td class="num">${funnel.request}</td>
+      <td class="num">${funnel.confirmed}</td>
       <td class="num">${funnel.waitlist}</td>
     </tr></tbody>
   </table></section>
@@ -69,7 +68,7 @@ ${
       ? html`<p>Provider: ${billing.provider}. Active: ${billing.counts.active || 0}, on trial: ${billing.counts.trialing || 0}, payment problems: ${billing.counts.past_due || 0}, cancelled: ${billing.counts.canceled || 0}, inactive: ${(billing.counts.expired || 0) + (billing.counts.paused || 0)}.${
           billing.mrrCents ? html` Estimated subscription run rate: ${t.money(billing.mrrCents, billing.currency || 'EUR')}.` : ''
         }</p>`
-      : html`<p class="muted">Billing is off: every salon uses Reflow for free (beta). See DEPLOY.md to switch it on.</p>`
+      : html`<p class="muted">Billing is off: every salon uses RRN for free (beta). See DEPLOY.md to switch it on.</p>`
   }
 </section>
 
@@ -94,7 +93,7 @@ ${
     <td class="small">${s.services} services, ${s.upgrades} upgrades, ${s.windows} quiet windows</td>
     <td class="num">${s.offers}</td>
     <td class="num">${s.confirmed}</td>
-    <td class="num nowrap">${t.money(s.revenue_cents, s.currency)}</td>
+    <td class="num nowrap">${Object.entries(s.amounts).map(([currency, cents]) => t.money(cents, currency)).join(' · ') || t.money(0, s.currency)}</td>
     <td class="small">${s.billing_status}</td>
     <td class="num nowrap">${s.last_request ? s.last_request.slice(0, 10) : 'none'}</td>
     <td class="small">${s.users.map(

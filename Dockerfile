@@ -4,7 +4,7 @@ WORKDIR /app
 COPY --chown=node:node . .
 RUN mkdir -p /app/data && chown node:node /app/data
 USER node
-ENV PORT=8787 DB_PATH=/app/data/local.sqlite
+ENV HOST=0.0.0.0 PORT=8787 DB_PATH=/app/data/local.sqlite
 EXPOSE 8787
 VOLUME ["/app/data"]
 CMD ["node", "local.js"]

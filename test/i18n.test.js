@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { extractKeys, placeholders } from './i18n-keys.js';
 import { DICTIONARIES, LOCALES, onMissingTranslation, translator, negotiate } from '../src/i18n/index.js';
 import { FLASH } from '../src/views/dashboard.js';
-import { makeApp, Browser, mailEnv, offerKeys, requestIds, PASSWORD } from './helpers.js';
+import { makeInvitedApp as makeApp, Browser, mailEnv, offerKeys, requestIds, PASSWORD } from './helpers.js';
 
 const KEYS = extractKeys();
 const LANGS = LOCALES.filter((l) => l !== 'en');
@@ -72,7 +72,7 @@ async function tour(loc, { billing }) {
   for (const tpl of ['hair', 'barber', 'nails', 'beauty']) await owner.get(`/app/setup?template=${tpl}`);
   ok(await owner.post('/app/setup', { template: 'hair', s0_on: 'on', s0_name: '', s0_minutes: '1', s0_price: 'abc', u0_on: 'on', u0_name: '', u0_minutes: '1', start: 'x', end: '', capacity: '0' }), 400, 'setup errors');
   ok(await owner.post('/app/setup', { template: 'hair', s0_on: 'on', s0_name: '', s0_minutes: '45', s0_price: '40' }), 400, 'setup without upgrades');
-  const setup = { template: 'hair', day: ['2', '3'], start: '13:00', end: '16:00', capacity: '1' };
+  const setup = { template: 'hair', pairs: '1', day: ['2', '3'], start: '13:00', end: '16:00', capacity: '1' };
   for (let i = 0; i < 4; i++) Object.assign(setup, { [`s${i}_on`]: 'on', [`s${i}_name`]: `Service ${i}`, [`s${i}_minutes`]: '45', [`s${i}_price`]: '40', [`u${i}_on`]: 'on', [`u${i}_name`]: `Upgrade ${i}`, [`u${i}_minutes`]: '15' });
   ok(await owner.post('/app/setup', setup), 303, 'setup');
 
@@ -243,7 +243,7 @@ test('search engines get one address per language, linked together, and a sitema
   for (const loc of LOCALES) assert.match(de.text, new RegExp(`<link rel="alternate" hreflang="${loc === 'pt' ? 'pt-BR' : loc}" href="http://localhost:8787/\\?lang=${loc}">`));
   assert.match(de.text, /<link rel="alternate" hreflang="x-default" href="http:\/\/localhost:8787\/">/);
   assert.match(de.text, /<meta property="og:locale" content="de_DE">/);
-  assert.match(de.text, /<meta property="og:description" content="Reflow macht aus „ausgebucht“/);
+  assert.match(de.text, /<meta property="og:description" content="Ist der Wunschtermin belegt, senden Sie einen Link von RRN/);
   // Pages that are not for search engines carry none of this.
   const login = await new Browser(t.app).get('/login');
   assert.doesNotMatch(login.text, /rel="canonical"/);

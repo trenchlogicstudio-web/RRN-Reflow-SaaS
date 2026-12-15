@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeApp, Browser, requestIds, setupSalon, clientRequests, PASSWORD } from './helpers.js';
+import { makeInvitedApp as makeApp, Browser, requestIds, setupSalon, clientRequests, PASSWORD } from './helpers.js';
 
 test('every response carries the security headers; client pages set no cookies', async () => {
   const t = makeApp();
@@ -81,6 +81,30 @@ test('cross-site form posts are blocked', async () => {
   res = await owner.post(`/app/requests/${id}/confirm`, {}, { sameOrigin: false, headers: { referer: 'http://localhost:8787/app' } });
   assert.equal(res.location, '/app?ok=confirmed', 'a same-site Referer is accepted when Origin is absent');
   assert.ok(token);
+});
+
+// A browser takes the Origin of a form post from the page's Referrer-Policy:
+// under no-referrer it sends "null", which the cross-site guard refuses.
+function originFromPage(page, origin) {
+  const policies = (page.headers.get('referrer-policy') || '').split(',').map((p) => p.trim()).filter(Boolean);
+  return policies.at(-1) === 'no-referrer' ? 'null' : origin;
+}
+
+test('same-site forms work in a browser: every page keeps a real Origin on its form posts', async () => {
+  const t = makeApp();
+  const { owner, slug, serviceId } = await setupSalon(t);
+  const visitor = new Browser(t.app);
+  for (const path of ['/', '/login', '/signup', `/s/${slug}`, `/s/${slug}/offers?service=${serviceId}`]) {
+    assert.equal(originFromPage(await visitor.get(path), visitor.origin), visitor.origin, path);
+  }
+  for (const path of ['/app', '/app/services', '/app/hours', '/app/recovery', '/app/settings']) {
+    assert.equal(originFromPage(await owner.get(path), owner.origin), owner.origin, path);
+  }
+  const login = await visitor.get('/login');
+  const form = { email: 'nobody@example.org', password: 'not the password' };
+  const res = await visitor.post('/login', form, { headers: { origin: originFromPage(login, visitor.origin) } });
+  assert.equal(res.status, 400, 'the login form answers, not the cross-site guard');
+  assert.match(res.text, /Email or password is incorrect/);
 });
 
 test('the dashboard requires a login, and redirects back afterwards', async () => {
@@ -172,7 +196,7 @@ test('public requests are rate limited per address', async () => {
   const { slug, serviceId } = await setupSalon(t, { capacity: 50 });
   const statuses = [];
   for (let i = 0; i < 16; i++) {
-    const { res } = await clientRequests(t, slug, serviceId, { ip: '192.0.2.77', name: `Client ${i}` });
+    const { res } = await clientRequests(t, slug, serviceId, { ip: '192.0.2.77', name: `Client ${i}`, contact: `client${i}@example.org` });
     statuses.push(res.status);
   }
   assert.deepEqual(statuses.slice(0, 15), Array(15).fill(303));

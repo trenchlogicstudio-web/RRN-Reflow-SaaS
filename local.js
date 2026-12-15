@@ -2,7 +2,7 @@
 // Run the app on your own computer: npm start, then open http://localhost:8787
 // Data is kept in data/local.sqlite (or DB_PATH). Requires Node 22.13 or newer.
 // To see the emails the app would send, start it with MAIL_PROVIDER=console and
-// MAIL_FROM="Reflow <requests@example.com>": they are printed here instead.
+// MAIL_FROM="RRN <requests@example.com>": they are printed here instead.
 
 import http from 'node:http';
 import { mkdirSync } from 'node:fs';
@@ -73,7 +73,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(port, () => {
+server.listen(port, process.env.HOST || '127.0.0.1', () => {
   console.log(`${app.config.productName} ${app.config.version} running on http://localhost:${port}`);
 });
 

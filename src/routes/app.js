@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+import { reserveCalendar, reconcileCalendar } from '../calendar.js';
 // The salon's dashboard: requests, services, upgrades, quiet hours, sharing,
 // settings and plan. Every query is scoped by the logged-in salon's id.
 
@@ -13,8 +14,8 @@ import { randomToken, verifyPassword } from '../crypto.js';
 import { writeWithEvent, appendEvent, verifyChain } from '../events.js';
 import { createPasswordRecord, replacePassword, startSession, endAllSessions, cookieName } from '../auth.js';
 import { LOCALES, isLocale } from '../i18n/index.js';
-import { selectBundle, MIN_UPLIFT_PCT } from '../../engines/reflow/engine.js';
-import { hasAccess, initialBilling, checkoutLink } from '../billing.js';
+import { serviceFit, MIN_UPLIFT_PCT } from '../../engines/reflow/engine.js';
+import { hasAccess, checkoutLink } from '../billing.js';
 import { funnel, bump } from '../stats.js';
 import { notifyDecision } from '../notify.js';
 import { qrSvg } from '../qr.js';
@@ -39,34 +40,9 @@ import { hoursView } from '../views/hours.js';
 import { shareView, posterView } from '../views/share.js';
 import { settingsView, planView, auditView, billingLine, NOTICE_MINUTES } from '../views/settings.js';
 import { deliverSoon } from './public.js';
-import { page, toId, requireUser, flashCode, nowSec } from './util.js';
+import { page, toId, protectedRoute, flashCode, nowSec } from './util.js';
 
 const LIMIT = { services: 50, upgrades: 50, windows: 70 };
-
-async function ensureTrial(c) {
-  const s = c.user.salon;
-  if (!c.billing.enabled || s.is_demo || s.billing_status !== 'beta') return;
-  const bill = initialBilling(c.billing, c.now);
-  await c.db
-    .prepare("UPDATE salons SET billing_status = ?, trial_ends_at = ? WHERE id = ? AND billing_status = 'beta'")
-    .bind(bill.status, bill.trialEndsAt, s.id)
-    .run();
-  s.billing_status = bill.status;
-  s.trial_ends_at = bill.trialEndsAt;
-}
-
-/** Wraps a handler so it only runs for a logged-in salon owner, in the owner's language. */
-function authed(handler) {
-  return async (c) => {
-    const { user, response } = await requireUser(c);
-    if (response) return response;
-    c.user = user;
-    if (user.role === 'staff' && !/^\/app(?:$|\/requests\/)/.test(c.url.pathname)) throw new HttpError(403, 'Only the owner can change these settings.');
-    c.useLocale(user.locale);
-    await ensureTrial(c);
-    return handler(c, user.salon);
-  };
-}
 
 function banners(c) {
   const t = c.t;
@@ -103,25 +79,28 @@ async function dashboard(c, salon) {
   await expireForSalon(c.db, salon, c.now);
   await erasePersonalData(c.db, c.now, salon.id);
   const today = localNow(salon.timezone, c.now).date;
-  const [counts, m, pending, waitlist, upcoming, recent, services, upgrades, f] = await Promise.all([
+  const [counts, m, pending, waitlist, upcoming, recent, services, upgrades, windows, f] = await Promise.all([
     setupCounts(c.db, salon.id),
     metrics(c.db, salon.id),
     requestsWhere(c.db, salon.id, "kind = 'offer' AND status = 'pending'", [], { order: 'slot_date, start_min, id' }),
     requestsWhere(c.db, salon.id, "kind = 'waitlist' AND status = 'pending'", [], { order: 'created_at, id' }),
-    requestsWhere(c.db, salon.id, "kind = 'offer' AND status = 'confirmed' AND slot_date >= ?", [today], { order: 'slot_date, start_min, id', limit: 50 }),
-    requestsWhere(c.db, salon.id, "status <> 'pending' AND NOT (kind = 'offer' AND status = 'confirmed' AND slot_date >= ?)", [today], {
+    requestsWhere(c.db, salon.id, "kind = 'offer' AND status = 'confirmed' AND outcome IS NULL AND slot_date >= ?", [today], { order: 'slot_date, start_min, id', limit: 50 }),
+    requestsWhere(c.db, salon.id, "status <> 'pending' AND NOT (kind = 'offer' AND status = 'confirmed' AND outcome IS NULL AND slot_date >= ?)", [today], {
       order: 'COALESCE(decided_at, created_at) DESC, id DESC',
       limit: 10,
     }),
     listServices(c.db, salon.id, { activeOnly: true }),
     listUpgrades(c.db, salon.id),
+    listWindows(c.db, salon.id),
     funnel(c.db, salon.id, addDays(today, -29)),
   ]);
-  const readyServices = services.filter((s) => selectBundle(s, upgrades, salon.min_uplift_pct)).length;
+  const fit = services.map(s => serviceFit(s, upgrades, windows, salon.min_uplift_pct));
+  const readyServices = fit.filter(row => row.bundle).length;
+  const bookable = fit.filter(row => row.fits).length;
   return page(
     dashboardView(c, {
       flash: flashCode(c),
-      setup: { ...counts, readyServices },
+      setup: { ...counts, readyServices, bookable, review: upgrades.some(u => u.active && u.needs_review) },
       metrics: m,
       funnel: f,
       pending: pending.map(withUpgrades),
@@ -143,12 +122,15 @@ async function decide(c, salon, action) {
   if (r.kind !== expectedKind) throw new HttpError(400, 'That action does not apply to this request.');
   if (r.status !== 'pending') return redirect('/app?ok=decided');
 
+  const form = await readForm(c.request);
+  if ((form.get('revision') ?? '0') !== String(r.revision)) throw new HttpError(409, 'Already changed');
   const decisionRef = randomToken(12);
   const stamp = c.now.toISOString();
   const newStatus = { confirm: 'confirmed', decline: 'declined', close: 'closed' }[action];
   let update;
   let payload = { ref: r.ref, slot: r.slot_date, start: r.start_min, total: r.total_min, price: r.price_cents, currency: r.currency };
 
+  const eventId = action === 'confirm' ? await reserveCalendar(c, salon, r) : null;
   if (action === 'confirm') {
     const guard = availabilityGuard(salon.id, r, c.now, id, true);
     update = () => c.db.prepare(`UPDATE requests SET status = 'confirmed', revision = revision + 1, decided_at = ?, decision_ref = ?, hold_expires_at = NULL
@@ -161,11 +143,17 @@ async function decide(c, salon, action) {
         .bind(newStatus, stamp, decisionRef, id, salon.id, 'pending', expectedKind, r.revision);
   }
 
-  const results = await writeWithEvent(c.db, salon.id, `request.${newStatus}`, payload, () => [update()], {
+  const results = await writeWithEvent(c.db, salon.id, `request.${newStatus}`, payload, () => [
+    update(),
+    ...(eventId ? [c.db.prepare(`UPDATE calendar_entries SET state = 'active'
+      WHERE event_id = ? AND EXISTS(SELECT 1 FROM requests WHERE id = ? AND decision_ref = ?)`)
+      .bind(eventId, id, decisionRef)] : []),
+  ], {
     condition: 'EXISTS (SELECT 1 FROM requests WHERE id = ? AND decision_ref = ?)',
     conditionParams: [id, decisionRef],
     at: () => c.now,
   });
+  if (salon.calendar_bound && (action === 'decline' || !results[0].meta.changes)) await reconcileCalendar(c, salon.id);
   if (results[0].meta.changes === 1) {
     if (newStatus === 'confirmed' && !salon.is_demo) {
       const day = localNow(salon.timezone, c.now).date;
@@ -183,22 +171,22 @@ async function decide(c, salon, action) {
 
 /* --------------------------------- services -------------------------------- */
 
-function readService(f) {
+function readService(f, salon) {
   const name = f.text('name', { label: 'Name', max: 80 });
   const duration = f.int('duration', { label: 'Length', min: 5, max: 600 });
   const price = parseMoney(f.raw('price'));
-  if (price === null || price > 100000000) f.fail('price', f.t('Enter a price such as 40 or 40.50.'));
+  if (!price || price > 100000000 || (['JPY', 'ISK'].includes(salon.currency) && price % 100)) f.fail('price', f.t('Enter a price such as 40 or 40.50.'));
   return { name, duration, price };
 }
 
 async function servicesPage(c, salon, extra = {}) {
-  const [services, upgrades] = await Promise.all([listServices(c.db, salon.id), listUpgrades(c.db, salon.id)]);
-  return page(servicesView(c, { services, upgrades, flashCode: flashCode(c), banners: banners(c), ...extra }), extra.errors ? 400 : 200);
+  const [services, upgrades, windows] = await Promise.all([listServices(c.db, salon.id), listUpgrades(c.db, salon.id), listWindows(c.db, salon.id)]);
+  return page(servicesView(c, { services, upgrades, windows, flashCode: flashCode(c), banners: banners(c), ...extra }), extra.errors ? 400 : 200);
 }
 
 async function addService(c, salon) {
   const f = new FormReader(await readForm(c.request), c.t);
-  const v = readService(f);
+  const v = readService(f, salon);
   const { n } = await c.db.prepare('SELECT COUNT(*) AS n FROM services WHERE salon_id = ?').bind(salon.id).first();
   if (n >= LIMIT.services) f.fail('name', c.t('You can have up to {n} services.', { n: LIMIT.services }));
   if (!f.ok) return servicesPage(c, salon, { values: { name: f.raw('name'), duration: f.raw('duration'), price: f.raw('price') }, errors: f.errors });
@@ -223,7 +211,7 @@ async function updateService(c, salon) {
     return redirect(`/app/services?ok=${active ? 'service_shown' : 'service_hidden'}`);
   }
   if (action !== 'save') throw new HttpError(400, 'Unknown action.');
-  const v = readService(f);
+  const v = readService(f, salon);
   if (!f.ok) {
     return servicesPage(c, salon, { values: { name: f.raw('name'), duration: f.raw('duration'), price: f.raw('price') }, errors: f.errors, editId: id });
   }
@@ -248,7 +236,7 @@ async function readUpgrade(c, salon, f) {
   const minutes = f.int('minutes', { label: 'Extra minutes', min: 5, max: 240 });
   const scope = f.raw('service');
   let serviceId = null;
-  if (scope !== 'all' && scope !== '') {
+  if (scope !== 'all') {
     let sid = null;
     try {
       sid = toId(scope);
@@ -259,7 +247,7 @@ async function readUpgrade(c, salon, f) {
     if (!s) f.fail('service', c.t('Choose a service from the list.'));
     else serviceId = s.id;
   }
-  return { name, minutes, serviceId };
+  return { name, minutes, serviceId, stackable: f.checkbox('stackable') ? 1 : 0 };
 }
 
 async function upgradesPage(c, salon, extra = {}) {
@@ -272,12 +260,12 @@ async function addUpgrade(c, salon) {
   const v = await readUpgrade(c, salon, f);
   const { n } = await c.db.prepare('SELECT COUNT(*) AS n FROM upgrades WHERE salon_id = ?').bind(salon.id).first();
   if (n >= LIMIT.upgrades) f.fail('name', c.t('You can have up to {n} upgrades.', { n: LIMIT.upgrades }));
-  if (!f.ok) return upgradesPage(c, salon, { values: { name: f.raw('name'), minutes: f.raw('minutes'), service: f.raw('service') }, errors: f.errors });
+  if (!f.ok) return upgradesPage(c, salon, { values: { name: f.raw('name'), minutes: f.raw('minutes'), service: f.raw('service'), stackable: v.stackable }, errors: f.errors });
   const row = await c.db
-    .prepare('INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id')
-    .bind(salon.id, v.serviceId, v.name, v.minutes, c.now.toISOString())
+    .prepare('INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at, stackable) VALUES (?, ?, ?, ?, ?, ?) RETURNING id')
+    .bind(salon.id, v.serviceId, v.name, v.minutes, c.now.toISOString(), v.stackable)
     .first();
-  await appendEvent(c.db, salon.id, 'upgrade.created', { id: row.id, name: v.name, added_min: v.minutes, service_id: v.serviceId }, { at: () => c.now });
+  await appendEvent(c.db, salon.id, 'upgrade.created', { id: row.id, name: v.name, added_min: v.minutes, service_id: v.serviceId, stackable: v.stackable }, { at: () => c.now });
   return redirect('/app/upgrades?ok=upgrade_added');
 }
 
@@ -296,13 +284,13 @@ async function updateUpgrade(c, salon) {
   if (action !== 'save') throw new HttpError(400, 'Unknown action.');
   const v = await readUpgrade(c, salon, f);
   if (!f.ok) {
-    return upgradesPage(c, salon, { values: { name: f.raw('name'), minutes: f.raw('minutes'), service: f.raw('service') }, errors: f.errors, editId: id });
+    return upgradesPage(c, salon, { values: { name: f.raw('name'), minutes: f.raw('minutes'), service: f.raw('service'), stackable: v.stackable }, errors: f.errors, editId: id });
   }
   await c.db
-    .prepare('UPDATE upgrades SET name = ?, added_min = ?, service_id = ? WHERE id = ? AND salon_id = ?')
-    .bind(v.name, v.minutes, v.serviceId, id, salon.id)
+    .prepare('UPDATE upgrades SET name = ?, added_min = ?, service_id = ?, stackable = ?, needs_review = 0 WHERE id = ? AND salon_id = ?')
+    .bind(v.name, v.minutes, v.serviceId, v.stackable, id, salon.id)
     .run();
-  await appendEvent(c.db, salon.id, 'upgrade.updated', { id, name: v.name, added_min: v.minutes, service_id: v.serviceId }, { at: () => c.now });
+  await appendEvent(c.db, salon.id, 'upgrade.updated', { id, name: v.name, added_min: v.minutes, service_id: v.serviceId, stackable: v.stackable }, { at: () => c.now });
   return redirect('/app/upgrades?ok=upgrade_saved');
 }
 
@@ -348,21 +336,32 @@ async function applySetup(c, salon) {
     if (!s.on) return;
     const minutes = Number(s.minutes);
     const price = parseMoney(s.price);
-    if (!s.name || s.name.length > 80 || !Number.isInteger(minutes) || minutes < 5 || minutes > 600 || price === null || price > 100000000) {
+    if (!s.name || s.name.length > 80 || !Number.isInteger(minutes) || minutes < 5 || minutes > 600 || !price || price > 100000000 || (['JPY', 'ISK'].includes(salon.currency) && price % 100)) {
       f.fail(`s${i}`, c.t('Check the name, minutes and price of this service.'));
-    } else chosenServices.push({ name: s.name, minutes, price });
+    } else chosenServices.push({ index: i, name: s.name, minutes, price });
   });
+  if (!form.has('pairs') && chosenServices.length > 1) {
+    f.fail('services', c.t('Reload the setup page to check which treatment goes with each service.'));
+  }
   const chosenUpgrades = [];
   upgrades.forEach((u, i) => {
     if (!u.on) return;
+    // Old forms had no pair marker. A single selected service is unambiguous.
+    const paired = form.has('pairs') || chosenServices.length !== 1 ? i : chosenServices[0].index;
+    if (!services[paired]?.on) return;
     const minutes = Number(u.minutes);
     if (!u.name || u.name.length > 80 || !Number.isInteger(minutes) || minutes < 5 || minutes > 240) {
       f.fail(`u${i}`, c.t('Check the name and minutes of this upgrade.'));
-    } else chosenUpgrades.push({ name: u.name, minutes });
+    } else chosenUpgrades.push({ index: paired, name: u.name, minutes });
   });
   if (!services.some((s) => s.on)) f.fail('services', c.t('Choose at least one service.'));
   const hours = readHours(c, f, form);
-  const counts = await setupCounts(c.db, salon.id);
+  const counts = await c.db.prepare(`SELECT
+    (SELECT COUNT(*) FROM services WHERE salon_id = ?) AS services,
+    (SELECT COUNT(*) FROM upgrades WHERE salon_id = ?) AS upgrades,
+    (SELECT COUNT(*) FROM windows WHERE salon_id = ?) AS windows`).bind(salon.id, salon.id, salon.id).first();
+  if (counts.upgrades + chosenUpgrades.length > LIMIT.upgrades) f.fail('services', c.t('You can have up to {n} upgrades.', { n: LIMIT.upgrades }));
+  if (counts.windows + hours.days.length > LIMIT.windows) f.fail('day', c.t('You can have up to {n} quiet-hour entries.', { n: LIMIT.windows }));
   if (counts.services + chosenServices.length > LIMIT.services) f.fail('services', c.t('You can have up to {n} services.', { n: LIMIT.services }));
   if (!f.ok) {
     const values = { services, upgrades, days: hours.days, start: f.raw('start'), end: f.raw('end'), capacity: f.raw('capacity') };
@@ -376,12 +375,15 @@ async function applySetup(c, salon) {
     'setup.applied',
     { template: template.id, services: chosenServices.length, upgrades: chosenUpgrades.length, weekdays, start_min: hours.start, end_min: hours.end, capacity: hours.capacity },
     () => [
-      ...chosenServices.map((s) =>
+      // A D1 batch runs as one transaction. Insert children immediately after
+      // their service. Names, prices and skipped rows never determine identity.
+      ...chosenServices.flatMap(s => [
         c.db.prepare('INSERT INTO services (salon_id, name, duration_min, price_cents, created_at) VALUES (?, ?, ?, ?, ?)').bind(salon.id, s.name, s.minutes, s.price, stamp),
-      ),
-      ...chosenUpgrades.map((u) =>
-        c.db.prepare('INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at) VALUES (?, NULL, ?, ?, ?)').bind(salon.id, u.name, u.minutes, stamp),
-      ),
+        ...chosenUpgrades.filter(u => u.index === s.index).map(u =>
+          c.db.prepare(`INSERT INTO upgrades (salon_id, service_id, name, added_min, created_at)
+            VALUES (?, (SELECT MAX(id) FROM services WHERE salon_id = ?), ?, ?, ?)`).bind(salon.id, salon.id, u.name, u.minutes, stamp),
+        ),
+      ]),
       ...weekdays.map((d) =>
         c.db
           .prepare('INSERT INTO windows (salon_id, weekday, start_min, end_min, capacity, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -396,15 +398,20 @@ async function applySetup(c, salon) {
 /* ------------------------------- quiet hours ------------------------------- */
 
 async function hoursPage(c, salon, extra = {}) {
-  const windows = await listWindows(c.db, salon.id);
-  return page(hoursView(c, { windows, flashCode: flashCode(c), banners: banners(c), ...extra }), extra.errors ? 400 : 200);
+  const [windows, services] = await Promise.all([listWindows(c.db, salon.id), listServices(c.db, salon.id)]);
+  return page(hoursView(c, { windows, services, flashCode: flashCode(c), banners: banners(c), ...extra }), extra.errors ? 400 : 200);
 }
 
 async function addHours(c, salon) {
   const form = await readForm(c.request);
   const f = new FormReader(form, c.t);
   const hours = readHours(c, f, form);
-  const values = { days: hours.days, start: f.raw('start'), end: f.raw('end'), capacity: f.raw('capacity') };
+  const scope = f.raw('service') || 'all';
+  const serviceId = scope === 'all' ? null : Number(scope);
+  if (scope !== 'all' && (!Number.isSafeInteger(serviceId) || serviceId < 1 || !await getService(c.db, salon.id, serviceId))) {
+    f.fail('service', c.t('Choose a service from the list.'));
+  }
+  const values = { service: scope, days: hours.days, start: f.raw('start'), end: f.raw('end'), capacity: f.raw('capacity') };
   const { n } = await c.db.prepare('SELECT COUNT(*) AS n FROM windows WHERE salon_id = ?').bind(salon.id).first();
   if (n + hours.days.length > LIMIT.windows) f.fail('day', c.t('You can have up to {n} quiet-hour entries.', { n: LIMIT.windows }));
   if (!f.ok) return hoursPage(c, salon, { values, errors: f.errors });
@@ -414,12 +421,12 @@ async function addHours(c, salon) {
     c.db,
     salon.id,
     'window.created',
-    { weekdays, start_min: hours.start, end_min: hours.end, capacity: hours.capacity },
+    { service_id: serviceId, weekdays, start_min: hours.start, end_min: hours.end, capacity: hours.capacity },
     () =>
       weekdays.map((d) =>
         c.db
-          .prepare('INSERT INTO windows (salon_id, weekday, start_min, end_min, capacity, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-          .bind(salon.id, d, hours.start, hours.end, hours.capacity, stamp),
+          .prepare('INSERT INTO windows (salon_id, weekday, start_min, end_min, capacity, created_at, service_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .bind(salon.id, d, hours.start, hours.end, hours.capacity, stamp, serviceId),
       ),
     { at: () => c.now },
   );
@@ -444,7 +451,7 @@ async function deleteHours(c, salon) {
 /* ---------------------------------- share ---------------------------------- */
 
 async function sharePage(c, salon) {
-  return page(shareView(c, { publicUrl: publicUrl(c, salon), banners: banners(c) }));
+  return page(shareView(c, { services: await listServices(c.db, salon.id, { activeOnly: true }), publicUrl: publicUrl(c, salon), banners: banners(c) }));
 }
 
 async function poster(c, salon) {
@@ -495,6 +502,14 @@ async function saveSettings(c, salon) {
   if (!isValidSlug(slug)) f.fail('slug', c.t('Use 2 to 40 lowercase letters, numbers or dashes, starting and ending with a letter or number.'));
   if (!isValidTimeZone(values.timezone)) f.fail('timezone', c.t('Choose your time zone.'));
   f.oneOf('currency', CURRENCIES, { message: 'Choose a valid currency.' });
+  if (f.ok && values.currency !== salon.currency) {
+    const prices = await c.db.prepare('SELECT COUNT(*) AS n, MAX(price_cents % 100) AS cents FROM services WHERE salon_id = ?').bind(salon.id).first();
+    if (prices.cents && ['ISK', 'JPY'].includes(values.currency)) {
+      f.fail('currency', c.t('Use whole amounts for this currency. Check all service prices first.'));
+    } else if (prices.n && form.get('accept_currency') !== values.currency) {
+      f.fail('currency', c.t('Changing currency keeps the same numbers. Check every menu price before confirming.'));
+    }
+  }
   const locale = values.locale ? f.oneOf('locale', LOCALES, { message: 'Choose a language from the list.' }) : salon.locale;
   const uplift = f.int('uplift', { label: 'Minimum extra time', min: MIN_UPLIFT_PCT, max: 200 });
   const lead = f.oneOf('lead', NOTICE_MINUTES, { message: 'Choose a notice period from the list.' });
@@ -503,12 +518,12 @@ async function saveSettings(c, salon) {
     if (taken) f.fail('slug', c.t('That address is already taken. Try another one.'));
   }
   if (values.timezone !== salon.timezone) {
-    const { n } = await c.db.prepare("SELECT COUNT(*) AS n FROM requests WHERE salon_id = ? AND kind = 'offer' AND status IN ('pending','confirmed') AND outcome IS NULL AND slot_date >= ?").bind(salon.id,localNow(salon.timezone,c.now).date).first();
-    if (n) f.fail('timezone',c.t('Handle future appointments before changing the time zone.'));
+    const { n } = await c.db.prepare("SELECT COUNT(*) AS n FROM requests WHERE salon_id = ? AND kind = 'offer' AND status IN ('pending','confirmed') AND outcome IS NULL AND slot_date >= ?").bind(salon.id, localNow(salon.timezone, c.now).date).first();
+    if (n) f.fail('timezone', c.t('Handle future appointments before changing the time zone.'));
   }
   if (!f.ok) return settingsPage(c, salon, { values, errors: f.errors });
   try {
-    await writeWithEvent(
+    const [saved] = await writeWithEvent(
       c.db,
       salon.id,
       'settings.updated',
@@ -516,12 +531,16 @@ async function saveSettings(c, salon) {
       () => [
         c.db
           .prepare(
-            'UPDATE salons SET name = ?, slug = ?, address = ?, phone = ?, timezone = ?, currency = ?, locale = ?, min_uplift_pct = ?, lead_min = ? WHERE id = ?',
+            `UPDATE salons SET name = ?, slug = ?, address = ?, phone = ?, timezone = ?, currency = ?, locale = ?, min_uplift_pct = ?, lead_min = ?
+              WHERE id = ? AND timezone = ? AND (timezone = ? OR NOT EXISTS (SELECT 1 FROM requests
+              WHERE salon_id = salons.id AND kind = 'offer' AND status IN ('pending','confirmed') AND outcome IS NULL AND slot_date >= ?))`,
           )
-          .bind(name, slug, address || null, phone || null, values.timezone, values.currency, locale, uplift, Number(lead), salon.id),
+          .bind(name, slug, address || null, phone || null, values.timezone, values.currency, locale, uplift, Number(lead), salon.id,
+            salon.timezone, values.timezone, localNow(salon.timezone, c.now).date),
       ],
-      { at: () => c.now },
+      { condition: 'changes() = 1', at: () => c.now },
     );
+    if (!saved.meta.changes) throw new HttpError(409, 'Already changed');
   } catch (err) {
     if (/UNIQUE constraint failed: salons\.slug/.test(String(err && err.message))) {
       f.fail('slug', c.t('That address is already taken. Try another one.'));
@@ -577,7 +596,12 @@ async function deleteAccount(c, salon) {
     f.fail('password', c.t('That is not your password.'));
     return settingsPage(c, salon, { delErrors: f.errors });
   }
-  await c.db.prepare('DELETE FROM salons WHERE id = ?').bind(salon.id).run();
+  const removed = await c.db.prepare(`DELETE FROM salons WHERE id = ?
+    AND NOT EXISTS (SELECT 1 FROM requests WHERE (salon_id = ? OR source_id = ?) AND channel = 'nexus'
+      AND referral_cents > 0 AND settled_at IS NULL AND (outcome = 'completed' OR (outcome IS NULL AND status IN ('pending','confirmed'))))
+    AND NOT EXISTS (SELECT 1 FROM calendar_entries WHERE salon_id = ? AND end_at > ?)`)
+    .bind(salon.id, salon.id, salon.id, salon.id, c.now.toISOString()).run();
+  if (!removed.meta.changes) throw new HttpError(409, 'Resolve open visits and referral fees before deleting this account.');
   const cookie = serializeCookie(cookieName('sid', c.secure), '', { maxAge: 0, secure: c.secure });
   return redirect(`/login?ok=deleted&lang=${c.locale}`, { cookies: [cookie] });
 }
@@ -587,7 +611,7 @@ async function exportCsv(c, salon) {
   const rows = await requestsWhere(c.db, salon.id, '1 = 1', [], { order: 'created_at, id', limit: 100000 });
   const header = [
     t('Reference'), t('Type'), t('Status'), t('Service'), t('Upgrades'), t('Date'), t('Start'), t('End'),
-    t('Minutes'), t('Price'), t('Standard price'), t('Currency'), t('Client'), t('Contact'), t('Note'), t('Language'), t('Received'), t('Answered'),
+    t('Minutes'), t('Price'), t('Standard price'), t('Currency'), t('Client'), t('Contact'), t('Note'), t('Language'), t('Received'), t('Answered'), 'RRN', t('From waitlist'), t('Extra minutes'), t('Canceled by'),
   ];
   const data = rows.map((r) => [
     r.ref,
@@ -607,7 +631,7 @@ async function exportCsv(c, salon) {
     r.note || '',
     r.locale,
     r.created_at,
-    r.decided_at || '',
+    r.decided_at || '', r.channel, r.recovered_at || '', r.added_min, r.canceled_by || '',
   ]);
   return new Response(toCsv(header, data), {
     headers: {
@@ -646,33 +670,33 @@ async function audit(c, salon) {
 }
 
 export function registerApp(r) {
-  r.get('/app', authed(dashboard));
-  r.post('/app/requests/:id/confirm', authed((c, s) => decide(c, s, 'confirm')));
-  r.post('/app/requests/:id/decline', authed((c, s) => decide(c, s, 'decline')));
-  r.post('/app/requests/:id/close', authed((c, s) => decide(c, s, 'close')));
-  r.get('/app/services', authed((c, s) => servicesPage(c, s)));
-  r.post('/app/services', authed(addService));
-  r.post('/app/services/:id', authed(updateService));
-  r.get('/app/upgrades', authed((c, s) => upgradesPage(c, s)));
-  r.post('/app/upgrades', authed(addUpgrade));
-  r.post('/app/upgrades/:id', authed(updateUpgrade));
-  r.get('/app/setup', authed((c) => setupPage(c)));
-  r.post('/app/setup', authed(applySetup));
-  r.get('/app/hours', authed((c, s) => hoursPage(c, s)));
-  r.post('/app/hours', authed(addHours));
-  r.post('/app/hours/:id/delete', authed(deleteHours));
-  r.get('/app/share', authed(sharePage));
-  r.get('/app/poster', authed(poster));
-  r.get('/app/qr.svg', authed(qrCode));
-  r.get('/app/settings', authed((c, s) => settingsPage(c, s)));
-  r.post('/app/settings', authed(saveSettings));
-  r.post('/app/settings/account', authed((c) => saveAccount(c)));
-  r.post('/app/settings/calendar', authed(newCalendarToken));
-  r.post('/app/settings/password', authed(changePassword));
-  r.post('/app/settings/delete', authed(deleteAccount));
-  r.get('/app/export/requests.csv', authed(exportCsv));
-  r.get('/app/plan', authed(plan));
-  r.post('/app/plan/interest', authed(registerInterest));
-  r.post('/app/billing/checkout', authed(checkout));
-  r.get('/app/audit', authed(audit));
+  r.get('/app', protectedRoute(dashboard, { staff: true }));
+  r.post('/app/requests/:id/confirm', protectedRoute((c, s) => decide(c, s, 'confirm'), { staff: true }));
+  r.post('/app/requests/:id/decline', protectedRoute((c, s) => decide(c, s, 'decline'), { staff: true }));
+  r.post('/app/requests/:id/close', protectedRoute((c, s) => decide(c, s, 'close'), { staff: true }));
+  r.get('/app/services', protectedRoute((c, s) => servicesPage(c, s)));
+  r.post('/app/services', protectedRoute(addService));
+  r.post('/app/services/:id', protectedRoute(updateService));
+  r.get('/app/upgrades', protectedRoute((c, s) => upgradesPage(c, s)));
+  r.post('/app/upgrades', protectedRoute(addUpgrade));
+  r.post('/app/upgrades/:id', protectedRoute(updateUpgrade));
+  r.get('/app/setup', protectedRoute((c) => setupPage(c)));
+  r.post('/app/setup', protectedRoute(applySetup));
+  r.get('/app/hours', protectedRoute((c, s) => hoursPage(c, s)));
+  r.post('/app/hours', protectedRoute(addHours));
+  r.post('/app/hours/:id/delete', protectedRoute(deleteHours));
+  r.get('/app/share', protectedRoute(sharePage));
+  r.get('/app/poster', protectedRoute(poster));
+  r.get('/app/qr.svg', protectedRoute(qrCode));
+  r.get('/app/settings', protectedRoute((c, s) => settingsPage(c, s)));
+  r.post('/app/settings', protectedRoute(saveSettings));
+  r.post('/app/settings/account', protectedRoute((c) => saveAccount(c)));
+  r.post('/app/settings/calendar', protectedRoute(newCalendarToken));
+  r.post('/app/settings/password', protectedRoute(changePassword));
+  r.post('/app/settings/delete', protectedRoute(deleteAccount));
+  r.get('/app/export/requests.csv', protectedRoute(exportCsv));
+  r.get('/app/plan', protectedRoute(plan));
+  r.post('/app/plan/interest', protectedRoute(registerInterest));
+  r.post('/app/billing/checkout', protectedRoute(checkout));
+  r.get('/app/audit', protectedRoute(audit));
 }

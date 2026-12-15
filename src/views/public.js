@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+import { randomToken } from '../crypto.js';
+import { searchBox, searchFields, referrals, offerPath } from './search.js';
 import { canClientCancel } from '../availability.js';
 import { html } from '../html.js';
-import { quotedKey } from '../quote.js';
+import { quotedKey, menuTerms } from '../quote.js';
 import { publicPage, sitePage, errorFor, invalid, formErrors, notice, langField, rich } from './layout.js';
 import { RETENTION_DAYS } from '../config.js';
 import { tk } from '../i18n/index.js';
@@ -17,7 +19,7 @@ export function salonView(c, salon, services) {
 <header class="salon-head">
   <h1>${salon.name}</h1>
   ${salonMeta(salon)}
-  <p class="lead">${t('Fully booked when you wanted to come in? Choose your service and we will offer you a calmer time with extra care included, at the same price.')}</p>
+  <p class="lead">${t('This public page is for the waitlist. Extra care requires a private invitation.')}</p>
 </header>
 ${
   services.length
@@ -32,10 +34,17 @@ ${
   </a></li>`,
   )}
 </ul>
-<p class="small muted">${t('Prices are the salon’s standard prices. Upgraded appointments never cost more, or less.')}</p>`
+<p class="small muted">${t('No time is reserved. The salon will check the current price and availability with you.')}</p>`
     : html`<div class="notice notice-info"><p>${t('{salon} is not taking requests through this page yet.', { salon: salon.name })}</p></div>`
 }`;
   return publicPage(c, salon, { title: t('Request an appointment'), body, switchPath: `/s/${salon.slug}` });
+}
+
+export function receiptView(c, salon) {
+  const title = c.t('Request already received');
+  const body = html`<header class="salon-head"><p>${salon.name}</p><h1>${title}</h1>
+    <p class="lead">${c.t('The salon received your earlier request. You do not need to send it again.')}</p></header>`;
+  return publicPage(c, salon, { title, body, switchPath: `/s/${salon.slug}` });
 }
 
 function offerTitle(o) {
@@ -71,9 +80,9 @@ function contactFields(c, salon, values, errors) {
 }
 
 export function offersView(c, salon, service, result, { values = {}, errors = {}, message = '', locked = false } = {}) {
-  if (locked || result.status !== 'upgrade_redirect') return waitlistView(c, salon, service, { values, errors, message, locked });
+  if (locked || result.status !== 'upgrade_redirect') return waitlistView(c, salon, service, { values, errors, message, locked, result });
   const t = c.t;
-  const chosen = values.offer || result.offers[0].key;
+  const chosen = values.offer || (message ? '' : quotedKey(result.offers[0]));
   const body = html`
 <header class="salon-head">
   <p><a href="${c.link(`/s/${salon.slug}`)}">${salon.name}</a></p>
@@ -81,10 +90,15 @@ export function offersView(c, salon, service, result, { values = {}, errors = {}
   <p class="lead">${t('{service} with extra time added, at the usual price of {price}.', { service: service.name, price: t.money(service.price_cents, salon.currency) })}</p>
 </header>
 ${notice('info', message)}
+${result.route ? '' : salonMeta(salon)}
+${searchBox(c, salon, service, result.prefs, result.route)}
+${referrals(c, salon, result)}
 ${formErrors(c, errors)}
 <form method="post" action="/s/${salon.slug}/request" novalidate>
   ${langField(c)}
+  <input type="hidden" name="submission" value="${randomToken(18)}">
   <input type="hidden" name="service" value="${service.id}">
+  ${searchFields(result)}
   <fieldset class="offers">
     <legend>${t('Available upgraded times')}</legend>
     ${result.offers.map(
@@ -98,17 +112,23 @@ ${formErrors(c, errors)}
     )}
   </fieldset>
   ${errorFor(errors, 'offer')}
+  ${c.visitPass ? html`<p class="small muted">${t('Use the private link and the same phone or email you gave the salon.')}</p>` : ''}
   ${contactFields(c, salon, values, errors)}
   <button class="btn btn-primary btn-block" type="submit">${t('Send request')}</button>
-  <p class="small muted">${t('Request hold: {hours} hours. Changes and cancellations close {minutes} minutes before the appointment.', {hours:salon.hold_hours,minutes:salon.cancel_notice_min})}</p>
+  <p class="small muted">${t('Held for up to {hours} hours or until the start, whichever comes first. After confirmation, allow {minutes} minutes for changes or cancellations.', { hours: salon.hold_hours, minutes: salon.cancel_notice_min })}</p>
   <p class="small muted">${t('Nothing is booked yet: {salon} confirms your request personally.', { salon: salon.name })}</p>
-</form>`;
-  return publicPage(c, salon, { title: t('Pick your appointment'), body, switchPath: `/s/${salon.slug}/offers?service=${service.id}` });
+</form>
+  ${result.route ? '' : html`<p class="wait-choice">
+    <a href="${c.link(offerPath(salon.slug, service.id, result.prefs, result.route) + '&wait=1')}">${t('None of these times work? Join the waitlist.')}</a></p>`}`;
+  return publicPage(c, salon, { title: t('Pick your appointment'), body, switchPath: offerPath(salon.slug, service.id, result.prefs, result.route) });
 }
 
-export function waitlistView(c, salon, service, { values = {}, errors = {}, message = '', locked = false } = {}) {
+export function waitlistView(c, salon, service, { voluntary = false, values = {}, errors = {}, message = '', locked = false, result = {} } = {}) {
   const t = c.t;
-  const heading = locked ? t('Leave your details') : t('No upgraded time is free right now');
+  if (result.route) return publicPage(c, salon, { title: t('No appointments found.'), body: html`
+    <h1>${t('No appointments found.')}</h1>${referrals(c, salon, result)}
+    ${searchBox(c, salon, service, result.prefs, result.route)}` });
+  const heading = voluntary ? t('Join the waitlist') : result.prefs?.dateOnly || result.prefs?.after || result.prefs?.until ? t('No appointments found.') : locked ? t('Leave your details') : t('No upgraded time is free right now');
   const lead = locked
     ? t('{salon} is not offering upgraded times online at the moment. Leave your details for {service} and they will get back to you.', { salon: salon.name, service: service.name })
     : t('Leave your details for {service} and {salon} will get back to you when a place opens.', { salon: salon.name, service: service.name });
@@ -117,21 +137,30 @@ export function waitlistView(c, salon, service, { values = {}, errors = {}, mess
   <p><a href="${c.link(`/s/${salon.slug}`)}">${salon.name}</a></p>
   <h1>${heading}</h1>
   <p class="lead">${lead}</p>
+  <p>${service.name} · ${t.duration(service.duration_min)} · ${t.money(service.price_cents, salon.currency)}</p>
+  <p class="small muted">${t('No time is reserved. The salon will check the current price and availability with you.')}</p>
+  ${voluntary && !locked && (c.visitPass || salon.is_demo) ? html`<a href="${c.link(offerPath(salon.slug, service.id, result.prefs, result.route))}">${t('Available upgraded times')}</a>` : ''}
 </header>
 ${notice('info', message)}
+${result.route ? '' : salonMeta(salon)}
+${voluntary ? '' : searchBox(c, salon, service, result.prefs, result.route)}
+${voluntary ? '' : referrals(c, salon, result)}
 ${formErrors(c, errors)}
-<form method="post" action="/s/${salon.slug}/waitlist" novalidate>
+<form method="post" action="/s/${salon.slug}/waitlist"  novalidate>
   ${langField(c)}
+  <input type="hidden" name="submission" value="${randomToken(18)}">
   <input type="hidden" name="service" value="${service.id}">
+  <input type="hidden" name="menu" value="${menuTerms(salon, service)}">
+  ${c.visitPass ? html`<p class="small muted">${t('Use the private link and the same phone or email you gave the salon.')}</p>` : ''}
   ${contactFields(c, salon, values, errors)}
   <div class="field">
     <label for="note">${t('When suits you?')} <span class="muted">${t('(optional)')}</span></label>
-    <textarea id="note" name="note" maxlength="300"${invalid(errors, 'note')}>${values.note || ''}</textarea>
+    <textarea id="note" name="note" maxlength="300"${invalid(errors, 'note')}>${values.note || [result.prefs?.dateOnly, result.prefs?.after ? t('From') + ' ' + result.prefs.after : '', result.prefs?.until ? t('Finish by') + ' ' + result.prefs.until : ''].filter(Boolean).join(' · ')}</textarea>
     ${errorFor(errors, 'note')}
   </div>
   <button class="btn btn-primary btn-block" type="submit">${t('Join the waitlist')}</button>
 </form>`;
-  return publicPage(c, salon, { title: heading, body, switchPath: `/s/${salon.slug}/offers?service=${service.id}` });
+  return publicPage(c, salon, { title: heading, body, switchPath: offerPath(salon.slug, service.id, result.prefs, result.route) + (voluntary ? '&wait=1' : '') });
 }
 
 const STATUS_TEXT = {
@@ -178,10 +207,15 @@ export function statusView(c, salon, r, upgrades) {
     <dt>${t('Price')}</dt><dd>${t.money(r.price_cents, r.currency)}${r.kind === 'offer' ? html`, ${t('the standard price')}` : ''}</dd>
     ${salon.address ? html`<dt>${t('Address')}</dt><dd>${salon.address}</dd>` : ''}
     ${salon.phone ? html`<dt>${t('Phone')}</dt><dd><a href="tel:${salon.phone.replace(/[^\d+]/g, '')}">${salon.phone.replace(/ /g, '\u00a0')}</a></dd>` : ''}
+    ${r.kind === 'offer' && r.status === 'pending' && r.hold_expires_at ? html`<dt>${t('Held until')}</dt><dd>${t.instant(r.hold_expires_at, salon.timezone)} · ${salon.timezone}</dd>` : ''}
+    ${r.kind === 'waitlist' ? html`<dt>${t('Waitlist')}</dt><dd>${t('No time is reserved. The salon will check the current price and availability with you.')}</dd>` : ''}
     <dt>${t('Reference')}</dt><dd class="num">${r.ref}</dd>
   </dl>
 </div>
-${r.kind === 'offer' && canClientCancel(r, salon, c.now) ? html`<div class="actions"><form method="post" action="/r/${r.token}/cancel" data-confirm="${t('Cancel this appointment?')}"><button class="btn btn-outline">${t('Cancel appointment')}</button></form>${r.kind === 'offer' ? html`<a class="btn btn-outline" href="/r/${r.token}/reschedule">${t('Change appointment')}</a>` : ''}</div>` : ''}
+${r.kind === 'offer' && canClientCancel(r, salon, c.now) ? html`<div class="actions"><form method="post" action="/r/${r.token}/cancel" data-confirm="${t('Cancel this appointment?')}"><input type="hidden" name="revision" value="${r.revision}"><button class="btn btn-outline">${t('Cancel appointment')}</button></form>${r.kind === 'offer' ? html`<a class="btn btn-outline" href="/r/${r.token}/reschedule">${t('Change appointment')}</a>` : ''}</div>` : ''}
+${r.kind === 'waitlist' && r.status === 'pending' ? html`<div class="actions">
+  ${r.pass_digest || salon.is_demo ? html`<a class="btn btn-primary" href="${c.link(`/r/${r.token}/reschedule`)}">${t('Available upgraded times')}</a>` : html`<span>${t('This public page is for the waitlist. Extra care requires a private invitation.')}</span>`}
+  <form method="post" action="/r/${r.token}/cancel"><input type="hidden" name="revision" value="${r.revision}"><button class="btn btn-outline">${t('Leave the waitlist')}</button></form></div>` : ''}
 ${confirmed && !r.outcome ? html`<p class="actions"><a class="btn btn-primary" href="/r/${r.token}/calendar.ics" download>${t('Add to calendar')}</a></p>` : ''}
 ${
   r.status === 'declined' || r.status === 'expired'
@@ -200,8 +234,10 @@ export function privacyView(c) {
   <p class="lead">${t('What happens to your details when you use {product}.', { product: cfg.productName })}</p>
   <h2>${t('If you send a request to a salon')}</h2>
   <p>${t('The salon you write to decides what happens with your request; {product} only processes it on the salon’s behalf. We store your name, the phone number or email you give, the service and time you chose, the language you used, and the moment you agreed to be contacted.', { product: cfg.productName })}</p>
+  <p>${t('Private offers use a coded contact match for 30 days. Connected calendars receive the visit reference and times only.')}</p>
   <p>${t('Your details are used only to answer that request, including emails about it if you gave an email address. They are deleted {days} days after the appointment date (or {days} days after a waitlist request). What remains is anonymous: the service, the time and the price, for the salon’s statistics.', { days: RETENTION_DAYS })}</p>
   <p>${t('Pages for clients set no cookies and load nothing from other websites. Visits are counted per day without any personal data. There is no tracking and no advertising.')}</p>
+  <p>${t('Only the receiving salon gets your contact details. The referring salon sees counts only.')}</p>
   <h2>${t('If you run a salon account')}</h2>
   <p>${t('We store your email, a protected form of your password (never the password itself), your salon’s settings and the requests you receive. One cookie keeps you logged in. Email is sent through the provider this installation is configured with. Payments, if switched on, are handled entirely by the payment provider; this site never sees card details. You can delete your account and all of its data at any time from Settings.')}</p>
   <h2>${t('Your rights')}</h2>

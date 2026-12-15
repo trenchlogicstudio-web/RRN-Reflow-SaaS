@@ -1,4 +1,4 @@
-# RRN SaaS 0.3.2 · Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
+# RRN SaaS 0.6.1 · Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 #
 # On every push and pull request: the whole suite, then a fresh build of the
 # Worker bundle, which must match dist/ byte for byte. Nothing is installed:

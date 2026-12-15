@@ -46,7 +46,7 @@ export function calendar({ name, events, now = new Date() }) {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//RRN SaaS//Reflow//EN',
+    'PRODID:-//RRN//RRN SaaS//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     `X-WR-CALNAME:${icsText(name)}`,

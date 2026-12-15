@@ -1,8 +1,8 @@
 {
   "name": "rrn-saas",
-  "version": "0.3.2",
+  "version": "0.6.1",
   "private": true,
-  "description": "Reflow SaaS: turn 'fully booked' into an upgraded booking in a quiet hour, at exactly the standard price.",
+  "description": "RRN (Reflow, Relay, Nexus): turn 'fully booked' into an upgraded booking in a quiet hour, at a sister location or with a partner salon, at exactly the standard price.",
   "license": "MIT",
   "author": "Miloš Petrović (Trench Logic Studio)",
   "type": "module",
@@ -12,7 +12,7 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning local.js",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
-    "build": "node build.js",
+    "build": "node scripts/demo.js && node build.js",
     "doctor": "node doctor.js"
   }
 }

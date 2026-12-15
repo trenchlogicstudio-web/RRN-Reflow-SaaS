@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeApp, Browser, mailEnv, offerKeys, requestIds, setupSalon, clientRequests, PASSWORD } from './helpers.js';
+import { makeInvitedApp as makeApp, Browser, mailEnv, offerKeys, requestIds, setupSalon, clientRequests, PASSWORD } from './helpers.js';
 import { createApp } from '../src/app.js';
 import { createD1 } from '../src/db/node-d1.js';
 import { SCHEMA_SQL, schemaStatements } from '../src/db/schema.js';
@@ -67,7 +67,7 @@ test('emails: Resend gets a well-formed request, and failures are retried with b
     if (fail-- > 0) return new Response('busy', { status: 503 });
     return new Response(JSON.stringify({ id: 'em_1' }), { status: 200 });
   };
-  const t = makeApp({ env: { RESEND_API_KEY: 're_test_key', MAIL_FROM: 'Reflow <requests@reflow.example>' }, fetchImpl });
+  const t = makeApp({ env: { RESEND_API_KEY: 're_test_key', MAIL_FROM: 'RRN <requests@rrn.example>' }, fetchImpl });
   const { slug, serviceId } = await setupSalon(t);
   await clientRequests(t, slug, serviceId, { contact: '+44 7700 900123' });
   assert.equal(calls.length, 1);
@@ -76,7 +76,7 @@ test('emails: Resend gets a well-formed request, and failures are retried with b
   assert.equal(init.headers.authorization, 'Bearer re_test_key');
   assert.match(init.headers['idempotency-key'], /^[A-Za-z0-9_-]{20,100}$/);
   const body = JSON.parse(init.body);
-  assert.equal(body.from, '"Studio Lumen via Reflow" <requests@reflow.example>');
+  assert.equal(body.from, '"Studio Lumen via RRN" <requests@rrn.example>');
   assert.deepEqual(body.to, ['owner@lumen.test']);
   let row = await t.db.prepare('SELECT status, attempts, last_error FROM outbox').first();
   assert.deepEqual([row.status, row.attempts], ['pending', 1]);
@@ -176,7 +176,7 @@ test('share kit: link, texts in the page language, QR code, poster, website butt
   const { owner } = await setupSalon(t);
   await owner.post('/app/settings', { name: 'Studio Lumen', slug: 'studio-lumen', timezone: 'Europe/Berlin', currency: 'EUR', locale: 'fr', uplift: '30', lead: '120' });
   const share = await owner.get('/app/share');
-  assert.match(share.text, /in the language of your request page: Français/);
+  assert.match(share.text, /Public waitlist · Français/);
   assert.match(share.text, /<img class="qr" src="\/app\/qr\.svg"/);
   assert.match(share.text, /&lt;a href=&quot;http:\/\/localhost:8787\/s\/studio-lumen&quot;/);
   const qr = await owner.get('/app/qr.svg');
@@ -201,8 +201,24 @@ test('results: page visits, offers, requests and confirmations are counted per d
   const { results } = await t.db.prepare('SELECT metric, n FROM stats_daily ORDER BY metric').all();
   assert.deepEqual(Object.fromEntries(results.map((r) => [r.metric, r.n])), { confirmed: 1, offers: 1, request: 1, view: 2 });
   const dash = await owner.get('/app');
-  assert.match(dash.text, /Visits to your page/);
+  assert.match(dash.text, /Salon page views/);
   assert.match(dash.text, /<progress max="2" value="2"/);
+});
+
+test('reopening offers counts page views without a conversion percentage', async () => {
+  const t = makeApp({ env: { ADMIN_KEY: 'x'.repeat(32) } });
+  const { owner, slug, serviceId } = await setupSalon(t);
+  const visitor = new Browser(t.app);
+  await visitor.get('/s/' + slug);
+  for (let i = 0; i < 3; i++) await visitor.get('/s/' + slug + '/offers?service=' + serviceId);
+  const page = await owner.get('/app');
+  assert.match(page.text, /Offer page views<\/span>\s*<progress max="3" value="3"/);
+  assert.doesNotMatch(page.text, /300%|of the step before/);
+  const operator = new Browser(t.app);
+  await operator.post('/admin/login', { key: 'x'.repeat(32) });
+  const admin = await operator.get('/admin');
+  assert.match(admin.text, /Offer page views/);
+  assert.doesNotMatch(admin.text, /300%/);
 });
 
 test('CSV export: every request, safe to open in a spreadsheet', async () => {
@@ -264,7 +280,7 @@ test('database upgrade: a version-1 database keeps its data and gains the new fe
   assert.equal(res.status, 200);
   assert.match(res.text, /Old Salon/);
   const row = await db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").first();
-  assert.equal(row.value, '3');
+  assert.equal(row.value, '7');
 });
 
 test('server errors are logged for the operator without personal data', async () => {
@@ -290,7 +306,7 @@ test('emails: the console provider prints messages instead of sending them (loca
   const original = console.log;
   console.log = (line) => logged.push(String(line));
   try {
-    const t = makeApp({ env: { MAIL_PROVIDER: 'console', MAIL_FROM: 'Reflow <requests@reflow.example>' } });
+    const t = makeApp({ env: { MAIL_PROVIDER: 'console', MAIL_FROM: 'RRN <requests@rrn.example>' } });
     const { slug, serviceId } = await setupSalon(t);
     await clientRequests(t, slug, serviceId, { contact: 'nora@example.com' });
   } finally {
@@ -299,7 +315,7 @@ test('emails: the console provider prints messages instead of sending them (loca
   const text = logged.join('\n');
   assert.match(text, /----- email: owner\.offer -----/);
   assert.match(text, /To: owner@lumen\.test/);
-  assert.match(text, /From: "Studio Lumen via Reflow" <requests@reflow\.example>/);
+  assert.match(text, /From: "Studio Lumen via RRN" <requests@rrn\.example>/);
   assert.match(text, /----- email: client\.offer -----/);
 });
 

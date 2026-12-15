@@ -19,12 +19,12 @@ export function landingView(c, user) {
     : '';
   const body = html`
 <section class="hero"><div class="wrap">
-  <h1>${t('Turn “fully booked” into a booked client.')}</h1>
-  <p class="lead">${t('When a client can’t get the time they wanted, {product} offers them a longer, upgraded appointment in your quiet hours, at your normal price. Your slow afternoons fill up and you never discount.', { product: name })}</p>
+  <h1>${t('Saturday is full. Tuesday has room.')}</h1>
+  <p class="lead">${t('When the requested time is taken, send a {product} link. Offer extra care in a quiet hour at the usual price. You confirm each visit.', { product: name })}</p>
   <div class="actions">
     <a class="btn btn-primary" href="${user ? '/app' : c.link('/signup')}">${start}</a>
     ${user ? '' : demoForm}
-    <a class="btn btn-link" href="#how">${t('See how it works')}</a>
+    ${c.config.demoEnabled ? html`<a class="btn btn-link" href="/demo/network">${t('Try a partner booking (English demo)')}</a>` : html`<a class="btn btn-link" href="#how">${t('See how it works')}</a>`}
   </div>
 
   <div class="demo" role="img" aria-label="${t('Example: Saturday is fully booked when the client wanted 11:00. {product} offers Tuesday 13:30 instead: cut and finish plus deep conditioning, 60 minutes instead of 45, for the same {price}.', { product: name, price })}">
@@ -52,16 +52,16 @@ export function landingView(c, user) {
 <section class="section" id="how"><div class="wrap">
   <h2>${t('How it works')}</h2>
   <ol class="steps">
-    <li><h3>${t('Share your link')}</h3><p class="muted">${t('Put it where clients find you full: the “fully booked” message on your booking page, your Instagram bio, your auto-reply, a QR code at the desk.')}</p></li>
-    <li><h3>${t('The client picks an upgrade')}</h3><p class="muted">${t('They choose the service they wanted and see up to three upgraded times in your quiet hours, in their own language. No account, no app.')}</p></li>
-    <li><h3>${t('You confirm')}</h3><p class="muted">${t('You get an email, confirm with one tap, and send the ready-made message by WhatsApp, text or email. Confirmed appointments appear in your calendar.')}</p></li>
+    <li><h3>${t('Share your link')}</h3><p class="muted">${t('Create a private invitation for the missed time. Public links only open the waitlist.')}</p></li>
+    <li><h3>${t('The client picks a time')}</h3><p class="muted">${t('Clients see the extra care, the finish time and the price. They can also wait for another opening.')}</p></li>
+    <li><h3>${t('You confirm')}</h3><p class="muted">${t('Check staff and equipment. A connected calendar is updated on confirmation.')}</p></li>
   </ol>
 </div></section>
 
 <section class="section"><div class="wrap">
   <h2>${t('Rules {product} never breaks', { product: name })}</h2>
   <div class="rules">
-    <div><h3>${t('Same price, every time')}</h3><p>${t('The client pays exactly your listed price. {product} cannot create a discount, and the database refuses one even if someone tries.', { product: name })}</p></div>
+    <div><h3>${t('Same price, every time')}</h3><p>${t('{product} keeps the listed service price. You collect payment at the salon.', { product: name })}</p></div>
     <div><h3>${t('Noticeably more care')}</h3><p>${t('Every offer adds at least 30% more time, using upgrades you choose: a scalp massage, a treatment, a longer finish.')}</p></div>
     <div><h3>${t('Only in hours you choose')}</h3><p>${t('Offers land only in the quiet hours you set, and never more at once than you have free chairs.')}</p></div>
     <div><h3>${t('You stay in charge')}</h3><p>${t('Nothing is booked until you confirm it. Client details are deleted {days} days after the appointment.', { days: RETENTION_DAYS })}</p></div>
@@ -69,14 +69,15 @@ export function landingView(c, user) {
 </div></section>
 
 <section class="section"><div class="wrap">
-  <h2>${t('One account, three levels')}</h2>
-  <p class="lead">${t('Start with one location. The next levels switch on as your business grows.')}</p>
+  <h2>${t('Connections')}</h2>
+  <p class="lead">${t('Relay connects sister locations. Nexus connects independent salons. Each connection works in one direction.')}</p>
+  ${c.config.demoEnabled ? html`<p><a class="btn btn-outline" href="/demo/network">${t('Try a partner booking (English demo)')}</a></p>` : ''}
   <ul class="tiers">
     ${PLANS.map(
       (p) => html`<li class="${p.status === 'active' ? 'tier-live' : 'tier-soon'}">
       <span class="tier-name">${p.name}<span class="tier-scope">${t(p.scope)}</span></span>
       <span>${t(p.pitch)}</span>
-      <span class="tier-state">${p.status === 'active' ? (c.billing.enabled ? planOffer(c) : t(p.price)) : t('Coming')}</span>
+      <span class="tier-state">${p.status === 'active' ? (c.billing.enabled ? planOffer(c) : t(p.price)) : c.config.networkEnabled ? t('Pilot') : t('Coming')}</span>
     </li>`,
     )}
   </ul>
@@ -88,6 +89,6 @@ export function landingView(c, user) {
     user,
     robots: 'index, follow',
     switchPath: '/',
-    description: t('{product} turns “fully booked” into an upgraded booking in your quiet hours, at your normal price. Never a discount.', { product: name }),
+    description: t('When the requested time is taken, send a {product} link. Offer extra care in a quiet hour at the usual price. You confirm each visit.', { product: name }),
   });
 }

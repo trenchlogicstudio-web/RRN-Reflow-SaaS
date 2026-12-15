@@ -55,7 +55,7 @@ function parseClause(clause, file) {
 }
 
 /** Bundle a Worker entry: { code, modules: [{ path, exports }] }, paths relative to the project folder. */
-export function build(entry = 'worker.js', { root = ROOT, version = VERSION } = {}) {
+export function build(entry = 'worker.js', { root = ROOT, version = VERSION, script = false } = {}) {
   const order = [];
   const state = new Map();
   const visit = (file, from) => {
@@ -79,7 +79,7 @@ export function build(entry = 'worker.js', { root = ROOT, version = VERSION } = 
 
   const ids = new Map(order.map((m, i) => [m.file, `__m${i}`]));
   const modules = [];
-  const parts = [`// RRN SaaS v${version} (Reflow tier): single-file Cloudflare Worker, built from source by build.js (no dependencies). Do not edit by hand.\n// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT`];
+  const parts = [script ? '// RRN offline demo: built from demo/client.js and the RRN engines by build.js (no dependencies). Do not edit by hand.\n// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT' : `// RRN SaaS v${version} (Reflow · Relay · Nexus): single-file Cloudflare Worker, built from source by build.js (no dependencies). Do not edit by hand.\n// Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT`];
   for (const { file, code } of order) {
     const rel = relative(root, file).split('\\').join('/');
     const exported = [];
@@ -114,7 +114,7 @@ export function build(entry = 'worker.js', { root = ROOT, version = VERSION } = 
     parts.push(`// ${rel}\nconst ${ids.get(file)} = (() => {\n${body.trimEnd()}\nreturn { ${names.join(', ')} };\n})();`);
     modules.push({ path: rel, exports: exported.map(([name]) => name) });
   }
-  parts.push(`export default ${ids.get(order[order.length - 1].file)}.default;`);
+  if (!script) parts.push(`export default ${ids.get(order[order.length - 1].file)}.default;`);
   return { code: `${parts.join('\n\n')}\n`, modules };
 }
 

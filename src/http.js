@@ -152,6 +152,8 @@ export function withSecurityHeaders(response, { secure = false, cache = 'no-stor
   headers.set('content-security-policy', CSP);
   headers.set('x-content-type-options', 'nosniff');
   headers.set('x-frame-options', 'DENY');
+  // Not no-referrer: under that policy browsers send Origin: null with a form post,
+  // and isSameOrigin above would refuse every form on the site.
   headers.set('referrer-policy', 'same-origin');
   headers.set('cross-origin-opener-policy', 'same-origin');
   if (!headers.has('cross-origin-resource-policy')) headers.set('cross-origin-resource-policy', 'same-origin');

@@ -10,8 +10,10 @@ async function currentSubscription(c, update) {
   if (!b.apiKey) return update; // Local signed fixtures; production readiness forbids this.
   if (!update.subscriptionId || !/^[A-Za-z0-9_-]{1,100}$/.test(update.subscriptionId)) throw new Error('Invalid subscription identifier');
   const base = b.provider === 'stripe' ? 'https://api.stripe.com/v1/subscriptions/' : 'https://api.lemonsqueezy.com/v1/subscriptions/';
+  // Lemon Squeezy follows JSON:API and requires its media type on every request.
+  const accept = b.provider === 'stripe' ? 'application/json' : 'application/vnd.api+json';
   const response = await c.fetch(base + encodeURIComponent(update.subscriptionId), {
-    headers: { authorization: `Bearer ${b.apiKey}`, accept: 'application/json' },
+    headers: { authorization: `Bearer ${b.apiKey}`, accept },
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) throw new Error(`Subscription verification failed (${response.status})`);

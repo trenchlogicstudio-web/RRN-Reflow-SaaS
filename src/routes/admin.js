@@ -22,16 +22,20 @@ async function salonRows(c) {
     .prepare(
       `SELECT s.id, s.slug, s.name, s.currency, s.created_at, s.locale, s.billing_status,
          (SELECT COUNT(*) FROM services WHERE salon_id = s.id AND active = 1) AS services,
-         (SELECT COUNT(*) FROM upgrades WHERE salon_id = s.id AND active = 1) AS upgrades,
+         (SELECT COUNT(*) FROM upgrades WHERE salon_id = s.id AND active = 1 AND needs_review = 0) AS upgrades,
          (SELECT COUNT(*) FROM windows WHERE salon_id = s.id) AS windows,
          (SELECT COUNT(*) FROM requests WHERE salon_id = s.id AND kind = 'offer') AS offers,
-         (SELECT COUNT(*) FROM requests WHERE salon_id = s.id AND kind = 'offer' AND status = 'confirmed') AS confirmed,
-         (SELECT COALESCE(SUM(price_cents), 0) FROM requests WHERE salon_id = s.id AND kind = 'offer' AND outcome = 'completed') AS revenue_cents,
+         (SELECT COUNT(*) FROM requests WHERE salon_id = s.id AND kind = 'offer' AND status = 'confirmed' AND (outcome IS NULL OR outcome = 'completed')) AS confirmed,
+         (SELECT json_group_object(currency, cents) FROM (
+           SELECT currency, SUM(price_cents) AS cents FROM requests
+           WHERE salon_id = s.id AND kind = 'offer' AND outcome = 'completed'
+           GROUP BY currency ORDER BY currency
+         )) AS by_currency,
          (SELECT MAX(created_at) FROM requests WHERE salon_id = s.id) AS last_request
        FROM salons s WHERE s.is_demo = 0 ORDER BY s.created_at DESC, s.id DESC LIMIT 1000`,
     )
     .all();
-  return results;
+  return results.map(s => ({ ...s, amounts: JSON.parse(s.by_currency || '{}') }));
 }
 
 async function overview(c, resetLink = null) {
@@ -115,10 +119,10 @@ async function adminCsv(c) {
   enabled(c);
   if (!(await isAdmin(c.db, c.request, { secure: c.secure, now: c.now }))) return redirect('/admin');
   const rows = await salonRows(c);
-  const header = ['id', 'name', 'slug', 'joined', 'language', 'plan', 'services', 'upgrades', 'quiet_windows', 'requests', 'confirmed', 'revenue', 'currency', 'last_request'];
+  const header = ['id', 'name', 'slug', 'joined', 'language', 'plan', 'services', 'upgrades', 'quiet_windows', 'requests', 'confirmed', 'completed_value', 'currency', 'last_request', 'completed_cents_by_currency'];
   const data = rows.map((s) => [
     s.id, s.name, s.slug, s.created_at.slice(0, 10), s.locale, s.billing_status, s.services, s.upgrades, s.windows,
-    s.offers, s.confirmed, (s.revenue_cents / 100).toFixed(2), s.currency, s.last_request ? s.last_request.slice(0, 10) : '',
+    s.offers, s.confirmed, ((s.amounts[s.currency] || 0) / 100).toFixed(2), s.currency, s.last_request ? s.last_request.slice(0, 10) : '', s.by_currency,
   ]);
   return new Response(toCsv(header, data), {
     headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="salons-${c.now.toISOString().slice(0, 10)}.csv"` },

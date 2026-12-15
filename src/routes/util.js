@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Miloš Petrović (Trench Logic Studio) · SPDX-License-Identifier: MIT
 import { HttpError, htmlResponse, redirect } from '../http.js';
 import { epochSeconds } from '../time.js';
+import { ensureBillingTrial } from '../billing.js';
 
 export function page(view, status = 200, headers = {}) {
   return htmlResponse(view, { status, headers });
@@ -22,6 +23,23 @@ export async function requireUser(c) {
   if (user) return { user };
   const next = c.request.method === 'GET' ? `${c.url.pathname}${c.url.search}` : '/app';
   return { response: redirect(`/login?next=${encodeURIComponent(next)}`) };
+}
+
+/**
+ * Every dashboard route goes through here: a logged-in member of the salon, in
+ * that member's language. A route belongs to the owner unless it is opened to
+ * staff with { staff: true }. A former beta salon's trial starts on this visit.
+ */
+export function protectedRoute(handler, { staff = false } = {}) {
+  return async (c) => {
+    const { user, response } = await requireUser(c);
+    if (response) return response;
+    c.user = user;
+    c.useLocale(user.locale);
+    if (!staff && user.role !== 'owner') throw new HttpError(403, 'Only the owner can change these settings.');
+    await ensureBillingTrial(c.db, user.salon, c.billing, c.now);
+    return handler(c, user.salon);
+  };
 }
 
 export function nowSec(c) {

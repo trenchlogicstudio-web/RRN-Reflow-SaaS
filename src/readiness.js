@@ -11,7 +11,7 @@ export function readiness(env = {}) {
     { id: 'admin', ok: (config.adminKey || '').length >= 32, description: 'ADMIN_KEY has at least 32 random characters' },
     { id: 'pepper', ok: config.authPepper.length >= 32, description: 'AUTH_PEPPER is a separate secret of at least 32 random characters' },
     { id: 'password_cost', ok: config.pbkdf2Iterations === 100000, description: 'Password work factor is set to the Workers maximum (100,000)' },
-    { id: 'email', ok: ['resend','cloudflare'].includes(mail.provider), description: 'A real email provider and sender are configured' },
+    { id: 'email', ok: ['resend', 'cloudflare'].includes(mail.provider), description: 'A real email provider and sender are configured' },
     { id: 'verification', ok: config.requireEmailVerification, description: 'Email ownership verification is required' },
     { id: 'operator', ok: Boolean(config.operatorName && config.contactEmail), description: 'Operator name and support contact are configured' },
   ];
